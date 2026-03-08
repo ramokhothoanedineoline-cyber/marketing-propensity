@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from azureml.core import Model, Workspace
@@ -69,12 +70,18 @@ def register_model(args) -> Model:
     metrics = load_metrics(model_dir)
 
     tags = {
-        "roc_auc":       str(round(metrics.get("roc_auc", 0.0), 4)),
-        "row_count":     str(metrics.get("row_count", "")),
-        "positive_rate": str(round(metrics.get("positive_rate", 0.0), 4)),
-        "model_type":    "LogisticRegression",
-        "framework":     "scikit-learn==1.3.0",
-        "dataset":       "bank_marketing",
+        # Performance
+        "roc_auc":         str(round(metrics.get("roc_auc", 0.0), 4)),
+        "row_count":       str(metrics.get("row_count", "")),
+        "positive_rate":   str(round(metrics.get("positive_rate", 0.0), 4)),
+        # Model identity
+        "model_type":      "LogisticRegression",
+        "framework":       "scikit-learn==1.3.0",
+        # Required version tracking tags (per MLOps requirements)
+        "version":         args.version,
+        "training_date":   datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "dataset_version": args.dataset_version,
+        "dataset":         "bank_marketing",
     }
     if args.tags:
         for item in args.tags:
@@ -115,6 +122,16 @@ def main() -> None:
     parser.add_argument("--tenant_id",                    default=None)
     parser.add_argument("--service_principal_id",         default=None)
     parser.add_argument("--service_principal_password",   default=None)
+    parser.add_argument(
+        "--version",
+        default="1.0",
+        help="Model version label for the 'version' tag (default: 1.0)",
+    )
+    parser.add_argument(
+        "--dataset_version",
+        default="1.0",
+        help="Dataset version label for the 'dataset_version' tag (default: 1.0)",
+    )
     parser.add_argument(
         "--tags", nargs="*", metavar="KEY=VALUE",
         help="Additional tags, e.g. --tags experiment=run42 branch=main",

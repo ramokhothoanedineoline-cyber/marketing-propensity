@@ -91,10 +91,10 @@ stages:
               from datetime import date
               from src.utils.blob_utils import upload_file
 
-              blob_name = f"predictions/{date.today().isoformat()}/predictions.csv"
+              blob_name = f"{date.today().isoformat()}/predictions.csv"
               upload_file(
                   account_name=os.environ["STORAGE_ACCOUNT_NAME"],
-                  container_name="predictions",
+                  container_name="batch-prediction-outputs",
                   blob_name=blob_name,
                   local_path="outputs/predictions.csv",
               )

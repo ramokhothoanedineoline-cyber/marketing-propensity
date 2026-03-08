@@ -76,8 +76,7 @@ marketing-propensity/
 │   ├── main.bicep              # Bicep: Storage, Key Vault, ACR, AML, AKS (optional)
 │   └── parameters.json         # Deployment parameters (dev defaults)
 │
-├── pipelines/
-│   ├── train-pipeline.yml      # Azure DevOps: on-demand training pipeline
+├── pipelines/│   ├── infra-pipeline.yml       # Azure DevOps: Bicep validation + deployment to ml-project-rg│   ├── train-pipeline.yml      # Azure DevOps: on-demand training pipeline
 │   ├── batch-score-pipeline.yml # Azure DevOps: batch scoring (scheduled / manual)
 │   └── deploy-pipeline.yml     # Azure DevOps: Docker build + AKS deployment
 │
@@ -140,16 +139,29 @@ curl -s -X POST http://localhost:5000/predict \
 
 ### Step 1 — Provision Infrastructure
 
-```bash
-az group create --name rg-marketing-propensity-dev --location eastus
+All resources deploy into the existing resource group **`ml-project-rg`**.
 
+```bash
+# One-time manual deploy (or let the infra-pipeline.yml ADO pipeline handle it)
 az deployment group create \
-  --resource-group rg-marketing-propensity-dev \
+  --resource-group ml-project-rg \
   --template-file  infra/main.bicep \
   --parameters     infra/parameters.json
 ```
 
-To include AKS for real-time deployment, set `"deployAks": true` in `infra/parameters.json`.
+Resources provisioned:
+| Resource | Purpose |
+|---|---|
+| Storage Account | 4 containers: `training-data`, `batch-scoring-input`, `batch-prediction-outputs`, `models` |
+| User-Assigned Managed Identity | Passwordless auth between AML, ACR, and Storage |
+| Key Vault | Workspace secrets |
+| Application Insights | Monitoring + logging |
+| Container Registry | Docker images for inference |
+| AML Workspace | Model registry, experiments, compute |
+| AML Compute Cluster | `cpu-cluster` — scale-to-zero for training |
+| AKS Cluster | Real-time inference (set `deployAks: true` in parameters.json) |
+
+To include AKS for real-time deployment, set `"deployAks": true` in [infra/parameters.json](infra/parameters.json).
 
 ### Step 2 — Configure Azure DevOps
 
@@ -171,6 +183,7 @@ To include AKS for real-time deployment, set `"deployAks": true` in `infra/param
 | `MODEL_VERSION` | Current model version number |
 
 3. Register each pipeline in Azure DevOps pointing to its YAML file:
+   - **Infra** → `pipelines/infra-pipeline.yml` ← triggers on changes to `infra/`
    - **CI** → `azure-pipelines.yml`
    - **Train** → `pipelines/train-pipeline.yml`
    - **Batch Score** → `pipelines/batch-score-pipeline.yml`
@@ -260,7 +273,8 @@ Predictions are written to: `predictions/<YYYY-MM-DD>/predictions.csv` in Azure 
 ## Key Design Decisions
 
 - **No automatic retraining** — training is triggered only on demand to maintain human oversight of new model versions
-- **Model stored in AML Registry** — versioned, tagged with ROC-AUC and build metadata; never stored in git
+- **Model stored in AML Registry** — versioned, tagged with `version`, `training_date`, `dataset_version`, ROC-AUC and build metadata; never stored in git
+- **Managed Identity (User-Assigned)** — the scoring service, AML workspace, and AKS all authenticate to Storage and ACR via the same managed identity; no stored credentials anywhere
 - **`DefaultAzureCredential`** — no hard-coded secrets anywhere in the codebase; uses service principal in CI/CD, Managed Identity in Azure
 - **Scale-to-zero compute** — AML compute cluster scales to 0 nodes when idle, minimising cost
 - **Batch + real-time** — batch scoring for scheduled campaigns; FastAPI endpoint for real-time propensity lookups

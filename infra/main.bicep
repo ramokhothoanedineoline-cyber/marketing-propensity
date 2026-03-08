@@ -1,19 +1,23 @@
 // ============================================================================
 // main.bicep — Marketing Propensity MLOps Infrastructure
 //
+// Target resource group: ml-project-rg
+//
 // Provisions:
-//   • Azure Storage Account  (data / models / predictions containers)
+//   • User-Assigned Managed Identity  (cross-service auth — no secrets)
+//   • Azure Storage Account
+//       Containers: training-data | batch-scoring-input | batch-prediction-outputs | models
 //   • Azure Key Vault
 //   • Azure Application Insights + Log Analytics
 //   • Azure Container Registry
-//   • Azure ML Workspace
+//   • Azure ML Workspace  (backed by Storage, Key Vault, ACR, App Insights)
 //   • Azure ML Compute Cluster  (CPU, scale-to-zero)
 //   • Azure Kubernetes Service  (optional — set deployAks = true)
+//   • RBAC Role Assignments for the Managed Identity
 //
 // Deploy:
-//   az group create -n <rg> -l eastus
 //   az deployment group create \
-//     --resource-group <rg> \
+//     --resource-group ml-project-rg \
 //     --template-file  infra/main.bicep \
 //     --parameters     infra/parameters.json
 // ============================================================================
@@ -38,15 +42,30 @@ param aksVmSize string = 'Standard_DS2_v2'
 // ---------------------------------------------------------------------------
 // Derived names — unique per resource group + environment
 // ---------------------------------------------------------------------------
-var suffix             = take(uniqueString(resourceGroup().id, environmentName), 6)
-var storageAccountName = toLower('${projectName}${environmentName}${suffix}')
-var keyVaultName       = '${projectName}-${environmentName}-kv-${suffix}'
-var appInsightsName    = '${projectName}-${environmentName}-ai'
-var logAnalyticsName   = '${projectName}-${environmentName}-logs'
-var acrName            = toLower('${projectName}${environmentName}${suffix}acr')
-var amlWorkspaceName   = '${projectName}-${environmentName}-aml'
-var amlComputeName     = 'cpu-cluster'
-var aksClusterName     = '${projectName}-${environmentName}-aks'
+var suffix               = take(uniqueString(resourceGroup().id, environmentName), 6)
+var storageAccountName   = toLower('${projectName}${environmentName}${suffix}')
+var keyVaultName         = '${projectName}-${environmentName}-kv-${suffix}'
+var appInsightsName      = '${projectName}-${environmentName}-ai'
+var logAnalyticsName     = '${projectName}-${environmentName}-logs'
+var acrName              = toLower('${projectName}${environmentName}${suffix}acr')
+var amlWorkspaceName     = '${projectName}-${environmentName}-aml'
+var amlComputeName       = 'cpu-cluster'
+var aksClusterName       = '${projectName}-${environmentName}-aks'
+var managedIdentityName  = '${projectName}-${environmentName}-id'
+
+// Built-in role definition IDs  (Azure-wide constants)
+var storageBlobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var acrPullRoleId                    = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+var acrPushRoleId                    = '8311e382-0749-4cb8-b61a-304f252e45ec'
+
+// ---------------------------------------------------------------------------
+// User-Assigned Managed Identity — used by AML, AKS, and the scoring service
+// to access Storage and ACR without any stored credentials
+// ---------------------------------------------------------------------------
+resource managedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: managedIdentityName
+  location: location
+}
 
 // ---------------------------------------------------------------------------
 // Log Analytics Workspace (backing store for Application Insights)
@@ -61,7 +80,12 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
 }
 
 // ---------------------------------------------------------------------------
-// Storage Account — data, models, and predictions containers
+// Storage Account
+// Containers:
+//   training-data           — raw input CSVs for model training
+//   batch-scoring-input     — data queued for batch prediction runs
+//   batch-prediction-outputs — prediction CSV results written by score_batch.py
+//   models                  — serialized model.pkl artifacts
 // ---------------------------------------------------------------------------
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-01-01' = {
   name: storageAccountName
@@ -81,15 +105,21 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-01-01'
   name: 'default'
 }
 
-resource dataContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+resource trainingDataContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
   parent: blobService
-  name: 'data'
+  name: 'training-data'
   properties: { publicAccess: 'None' }
 }
 
-resource predictionsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+resource batchScoringInputContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
   parent: blobService
-  name: 'predictions'
+  name: 'batch-scoring-input'
+  properties: { publicAccess: 'None' }
+}
+
+resource batchPredictionOutputsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+  parent: blobService
+  name: 'batch-prediction-outputs'
   properties: { publicAccess: 'None' }
 }
 
@@ -97,6 +127,17 @@ resource modelsContainer 'Microsoft.Storage/storageAccounts/blobServices/contain
   parent: blobService
   name: 'models'
   properties: { publicAccess: 'None' }
+}
+
+// Grant the Managed Identity Storage Blob Data Contributor on the storage account
+resource storageBlobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storageAccount.id, managedIdentity.id, storageBlobDataContributorRoleId)
+  scope: storageAccount
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataContributorRoleId)
+    principalId: managedIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -141,20 +182,48 @@ resource acr 'Microsoft.ContainerRegistry/registries@2023-01-01-preview' = {
   }
 }
 
+// Grant Managed Identity AcrPull (scoring service pulls the image)
+resource acrPullRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, managedIdentity.id, acrPullRoleId)
+  scope: acr
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPullRoleId)
+    principalId: managedIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Grant Managed Identity AcrPush (CI/CD pipeline pushes images)
+resource acrPushRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, managedIdentity.id, acrPushRoleId)
+  scope: acr
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPushRoleId)
+    principalId: managedIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Azure ML Workspace
+// Azure ML Workspace  (uses both System-Assigned + User-Assigned identities)
 // ---------------------------------------------------------------------------
 resource amlWorkspace 'Microsoft.MachineLearningServices/workspaces@2023-06-01-preview' = {
   name: amlWorkspaceName
   location: location
-  identity: { type: 'SystemAssigned' }
+  identity: {
+    type: 'SystemAssigned,UserAssigned'
+    userAssignedIdentities: {
+      '${managedIdentity.id}': {}
+    }
+  }
   properties: {
     storageAccount:      storageAccount.id
     keyVault:            keyVault.id
     applicationInsights: appInsights.id
     containerRegistry:   acr.id
+    primaryUserAssignedIdentity: managedIdentity.id
     friendlyName: 'Marketing Propensity ML Workspace'
-    description: 'AML workspace for marketing propensity model training and batch scoring'
+    description: 'AML workspace for marketing propensity model training and batch scoring (ml-project-rg)'
   }
 }
 
@@ -210,11 +279,16 @@ resource aksCluster 'Microsoft.ContainerService/managedClusters@2023-06-01' = if
 // ---------------------------------------------------------------------------
 // Outputs — referenced by CI/CD pipelines and application configuration
 // ---------------------------------------------------------------------------
-output storageAccountName string = storageAccount.name
-output storageAccountId   string = storageAccount.id
-output amlWorkspaceName   string = amlWorkspace.name
-output acrName            string = acr.name
-output acrLoginServer     string = acr.properties.loginServer
-output keyVaultName       string = keyVault.name
-output amlComputeName     string = amlCompute.name
-output aksClusterName     string = deployAks ? aksCluster.name : 'not-deployed'
+output storageAccountName              string = storageAccount.name
+output storageAccountId               string = storageAccount.id
+output trainingDataContainer          string = trainingDataContainer.name
+output batchScoringInputContainer     string = batchScoringInputContainer.name
+output batchPredictionOutputsContainer string = batchPredictionOutputsContainer.name
+output amlWorkspaceName               string = amlWorkspace.name
+output acrName                        string = acr.name
+output acrLoginServer                 string = acr.properties.loginServer
+output keyVaultName                   string = keyVault.name
+output amlComputeName                 string = amlCompute.name
+output managedIdentityId             string = managedIdentity.id
+output managedIdentityClientId       string = managedIdentity.properties.clientId
+output aksClusterName                string = deployAks ? aksCluster.name : 'not-deployed'
