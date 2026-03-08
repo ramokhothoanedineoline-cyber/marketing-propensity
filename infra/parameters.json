@@ -3,19 +3,28 @@
   "contentVersion": "1.0.0.0",
   "parameters": {
     "prefix": {
-      "value": "marketingprop"
+      "value": "mktprop-dev"
     },
     "location": {
       "value": "eastus"
     },
     "storageAccountName": {
-      "value": "marketingpropstg"
+      "value": "mktpropdevfq7lv6"
     },
     "keyVaultName": {
-      "value": "marketingpropkv"
+      "value": "mktprop-dev-kv-fq7lv6"
     },
     "acrName": {
-      "value": "marketingpropacr"
+      "value": "mktpropdevfq7lv6acr"
+    },
+    "logAnalyticsName": {
+      "value": "mktprop-dev-logs"
+    },
+    "appInsightsName": {
+      "value": "mktprop-dev-ai"
+    },
+    "managedIdentityName": {
+      "value": "mktprop-dev-id"
     }
   }
 }

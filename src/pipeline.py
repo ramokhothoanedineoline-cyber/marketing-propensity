@@ -11,7 +11,7 @@ Usage:
     python src/pipeline.py \
         --subscription_id <SUBSCRIPTION_ID> \
         --resource_group  ml-project-rg \
-        --workspace_name  marketingprop-mlw \
+        --workspace_name  mktprop-dev-mlw \
         --batch_input_path azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
 
 Environment variables (alternative to CLI args):
@@ -144,8 +144,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--workspace_name",
-        default=os.environ.get("AML_WORKSPACE_NAME", "marketingprop-mlw"),
-        help="AML workspace name (default: marketingprop-mlw)",
+        default=os.environ.get("AML_WORKSPACE_NAME", "mktprop-dev-mlw"),
+        help="AML workspace name (default: mktprop-dev-mlw)",
     )
     parser.add_argument(
         "--model_name",
@@ -159,8 +159,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--compute",
-        default="marketingpropcompute",
-        help="AML compute cluster name (default: marketingpropcompute)",
+        default="mktprop-devcompute",
+        help="AML compute cluster name (default: mktprop-devcompute)",
     )
     parser.add_argument(
         "--batch_input_path",

@@ -7,7 +7,7 @@ reproducibly across batch scoring and deployment pipelines.
 Usage:
     python aml/register_model.py \
         --model_path    models/model.pkl \
-        --workspace_name marketingprop-mlw \
+        --workspace_name mktprop-dev-mlw \
         --resource_group ml-project-rg \
         --subscription_id <SUBSCRIPTION_ID>
 
@@ -108,7 +108,7 @@ def main() -> None:
     )
     parser.add_argument("--model_path",                  default="models/model.pkl")
     parser.add_argument("--model_name",                  default="marketing-propensity-model")
-    parser.add_argument("--workspace_name",              default="marketingprop-mlw")
+    parser.add_argument("--workspace_name",              default="mktprop-dev-mlw")
     parser.add_argument("--resource_group",              default="ml-project-rg")
     parser.add_argument("--subscription_id",             required=True)
     parser.add_argument("--tenant_id",                   default=None)

@@ -15,17 +15,17 @@ Azure DevOps
 └── Batch Score Pipeline (pipelines/batch-scoring.yml)  — download model → score → upload results
 
 Azure Resources (ml-project-rg)
-├── Azure ML Workspace       marketingprop-mlw
-│   └── Compute Cluster      marketingpropcompute  (Scale-to-zero, Standard_DS3_v2, 0–4 nodes)
-├── Storage Account          marketingpropstg
+├── Azure ML Workspace       mktprop-dev-mlw          ← created by infra pipeline
+│   └── Compute Cluster      mktprop-devcompute       ← scale-to-zero, Standard_DS3_v2, 0–4 nodes
+├── Storage Account          mktpropdevfq7lv6         ← existing
 │   ├── training-data        (raw CSVs)
 │   ├── batch-input          (files to score)
 │   ├── batch-predictions    (output predictions)
 │   └── models               (serialised model.pkl)
-├── Container Registry       marketingpropacr
-├── Key Vault                marketingpropkv
-├── Application Insights     marketingpropai
-└── User-Assigned Identity   marketingprop-identity
+├── Container Registry       mktpropdevfq7lv6acr      ← existing
+├── Key Vault                mktprop-dev-kv-fq7lv6    ← existing
+├── Application Insights     mktprop-dev-ai           ← existing
+└── User-Assigned Identity   mktprop-dev-id           ← existing
 ```
 
 ---
@@ -67,18 +67,20 @@ requirements.txt          Python dependencies
 
 ## Naming Convention
 
-| Resource                | Name                   |
-|-------------------------|------------------------|
-| Azure ML Workspace      | `marketingprop-mlw`    |
-| Storage Account         | `marketingpropstg`     |
-| Container Registry      | `marketingpropacr`     |
-| Key Vault               | `marketingpropkv`      |
-| Application Insights    | `marketingpropai`      |
-| AML Compute Cluster     | `marketingpropcompute` |
-| Managed Identity        | `marketingprop-identity` |
+| Resource                | Name                      |
+|-------------------------|---------------------------|
+| Azure ML Workspace      | `mktprop-dev-mlw`         |
+| Storage Account         | `mktpropdevfq7lv6`        |
+| Container Registry      | `mktpropdevfq7lv6acr`     |
+| Key Vault               | `mktprop-dev-kv-fq7lv6`   |
+| Application Insights    | `mktprop-dev-ai`          |
+| Log Analytics           | `mktprop-dev-logs`        |
+| AML Compute Cluster     | `mktprop-devcompute`      |
+| Managed Identity        | `mktprop-dev-id`          |
 
-> **Globally unique names** (storage, ACR, Key Vault) may already be taken.  
-> Edit `infra/parameters.json` and append a short suffix (e.g. `marketingpropstg42`).
+> These are the **actual deployed names** in `ml-project-rg`. They are already set
+> in `infra/parameters.json` and the `mlops-variables` variable group.
+> The AML Workspace and Compute Cluster will be created on the first infra pipeline run.
 
 ---
 
@@ -192,9 +194,9 @@ Name: **`mlops-variables`**
 | `AZURE_SUBSCRIPTION_ID` | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` |
 | `AZURE_RESOURCE_GROUP` | `ml-project-rg` |
 | `AZURE_LOCATION` | `eastus` |
-| `AML_WORKSPACE_NAME` | `marketingprop-mlw` |
-| `STORAGE_ACCOUNT_NAME` | `marketingpropstg` |
-| `ACR_NAME` | `marketingpropacr` |
+| `AML_WORKSPACE_NAME` | `mktprop-dev-mlw` |
+| `STORAGE_ACCOUNT_NAME` | `mktpropdevfq7lv6` |
+| `ACR_NAME` | `mktpropdevfq7lv6acr` |
 
 Click **Allow access to all pipelines**, then **Save**.
 
@@ -208,9 +210,9 @@ Click **Allow access to all pipelines**, then **Save**.
 >       AZURE_SUBSCRIPTION_ID="<sub-id>" \
 >       AZURE_RESOURCE_GROUP="ml-project-rg" \
 >       AZURE_LOCATION="eastus" \
->       AML_WORKSPACE_NAME="marketingprop-mlw" \
->       STORAGE_ACCOUNT_NAME="marketingpropstg" \
->       ACR_NAME="marketingpropacr"
+      AML_WORKSPACE_NAME="mktprop-dev-mlw" \
+      STORAGE_ACCOUNT_NAME="mktpropdevfq7lv6" \
+      ACR_NAME="mktpropdevfq7lv6acr"
 > ```
 
 ---
@@ -354,7 +356,7 @@ pip install azure-ai-ml azure-identity
 python src/pipeline.py \
   --subscription_id <SUBSCRIPTION_ID> \
   --resource_group  ml-project-rg \
-  --workspace_name  marketingprop-mlw \
+  --workspace_name  mktprop-dev-mlw \
   --batch_input_path azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
 ```
 

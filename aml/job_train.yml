@@ -7,7 +7,7 @@ experiment_name: marketing_propensity_training
 
 # Environment registered in AML by the train pipeline before this job runs
 environment: azureml:marketing-propensity-env@latest
-compute:     azureml:marketingpropcompute
+compute:     azureml:mktprop-devcompute
 
 # Source code directory uploaded to AML compute (relative to this file)
 code: ../src

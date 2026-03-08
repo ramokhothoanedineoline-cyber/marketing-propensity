@@ -55,14 +55,20 @@ param keyVaultName string = 'marketingpropkv'
 @maxLength(50)
 param acrName string = 'marketingpropacr'
 
+@description('Log Analytics workspace name')
+param logAnalyticsName string = '${prefix}-logs'
+
+@description('Application Insights name')
+param appInsightsName string = '${prefix}ai'
+
+@description('User-assigned managed identity name')
+param managedIdentityName string = '${prefix}-identity'
+
 // ---------------------------------------------------------------------------
 // Derived names (unique within the resource group — not globally)
 // ---------------------------------------------------------------------------
 var amlWorkspaceName    = '${prefix}-mlw'
 var amlComputeName      = '${prefix}compute'
-var logAnalyticsName    = '${prefix}-logs'
-var appInsightsName     = '${prefix}ai'
-var managedIdentityName = '${prefix}-identity'
 
 // ===========================================================================
 // Resources
