@@ -3,25 +3,20 @@
   "contentVersion": "1.0.0.0",
   "parameters": {
     "prefix": {
-      "value": "mktprop"
+      "value": "marketingprop"
     },
     "location": {
       "value": "eastus"
     },
     "storageAccountName": {
-      "value": "CHANGE_ME_storage"
+      "value": "marketingpropstg"
     },
     "keyVaultName": {
-      "value": "CHANGE_ME-kv"
+      "value": "marketingpropkv"
     },
     "acrName": {
-      "value": "CHANGEMEacr"
-    },
-    "deployAks": {
-      "value": false
-    },
-    "aksVmSize": {
-      "value": "Standard_DS2_v2"
+      "value": "marketingpropacr"
     }
   }
 }
+

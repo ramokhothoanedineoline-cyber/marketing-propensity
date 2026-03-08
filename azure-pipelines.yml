@@ -50,14 +50,14 @@ stages:
             continueOnError: true
 
           - script: |
-              python src/train/train.py \
+              python src/train.py \
                 --data_path data/bank_marketing_data.csv \
                 --output_dir models \
                 --force
             displayName: 'Smoke test: train'
 
           - script: |
-              python src/score/score_batch.py \
+              python src/score_batch.py \
                 --data_path   data/bank_marketing_data.csv \
                 --model_path  models/model.pkl \
                 --output_path outputs/predictions.csv

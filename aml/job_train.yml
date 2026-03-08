@@ -7,13 +7,13 @@ experiment_name: marketing_propensity_training
 
 # Environment registered in AML by the train pipeline before this job runs
 environment: azureml:marketing-propensity-env@latest
-compute:     azureml:cpu-cluster
+compute:     azureml:marketingpropcompute
 
 # Source code directory uploaded to AML compute (relative to this file)
 code: ../src
 
 command: >
-  python train/train.py
+  python train.py
   --data_path   ${{inputs.training_data}}
   --output_dir  ${{outputs.model_output}}
   --force

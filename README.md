@@ -1,516 +1,543 @@
 # Marketing Propensity — MLOps on Azure
 
-A production-style MLOps solution for a binary classification model that predicts the likelihood of a bank customer subscribing to a term deposit.
-
-Orchestrated end-to-end with **Azure DevOps** and **Azure Machine Learning**.
+A production-style MLOps solution that deploys a marketing propensity model using **Azure Machine Learning** batch scoring, orchestrated end-to-end with **Azure DevOps** and **Bicep Infrastructure-as-Code**.
 
 ---
 
 ## Table of Contents
 
-1. [Architecture Overview](#1-architecture-overview)
-2. [Repository Structure](#2-repository-structure)
-3. [Model Summary](#3-model-summary)
-4. [Local Quick Start](#4-local-quick-start)
-5. [Assessment Deployment Guide](#5-assessment-deployment-guide)
-   - [Prerequisites](#prerequisites)
-   - [Step 1 — Fork and Clone](#step-1--fork-and-clone)
-   - [Step 2 — Configure Infrastructure Parameters](#step-2--configure-infrastructure-parameters)
-   - [Step 3 — Set Up Azure DevOps](#step-3--set-up-azure-devops)
-   - [Step 4 — Deploy Infrastructure](#step-4--deploy-infrastructure)
-   - [Step 5 — Update the Variable Group](#step-5--update-the-variable-group)
-   - [Step 6 — Run the Training Pipeline](#step-6--run-the-training-pipeline)
-   - [Step 7 — Run Batch Scoring](#step-7--run-batch-scoring)
-   - [Step 8 — (Optional) Deploy Real-Time API](#step-8--optional-deploy-real-time-api)
-6. [Variable Group Reference](#6-variable-group-reference)
-7. [Pipeline Reference](#7-pipeline-reference)
-8. [API Reference](#8-api-reference)
-9. [Troubleshooting](#9-troubleshooting)
+1. [Project Goal](#1-project-goal)
+2. [Architecture Overview](#2-architecture-overview)
+3. [Naming Convention](#3-naming-convention)
+4. [Repository Structure](#4-repository-structure)
+5. [Prerequisites](#5-prerequisites)
+6. [Step-by-Step Deployment Guide](#6-step-by-step-deployment-guide)
+   - [Step 1 — Clone the Repository](#step-1--clone-the-repository)
+   - [Step 2 — Create an Azure Resource Group](#step-2--create-an-azure-resource-group)
+   - [Step 3 — Configure Infrastructure Parameters](#step-3--configure-infrastructure-parameters)
+   - [Step 4 — Set Up Azure DevOps](#step-4--set-up-azure-devops)
+   - [Step 5 — Create the Variable Group](#step-5--create-the-variable-group)
+   - [Step 6 — Register Azure DevOps Pipelines](#step-6--register-azure-devops-pipelines)
+   - [Step 7 — Deploy Infrastructure](#step-7--deploy-infrastructure)
+   - [Step 8 — Update Variable Group with Deployment Outputs](#step-8--update-variable-group-with-deployment-outputs)
+   - [Step 9 — Run the Training Pipeline](#step-9--run-the-training-pipeline)
+   - [Step 10 — Upload Batch Input Data](#step-10--upload-batch-input-data)
+   - [Step 11 — Run the Batch Scoring Pipeline](#step-11--run-the-batch-scoring-pipeline)
+7. [Running the Pipeline via Python SDK](#7-running-the-pipeline-via-python-sdk)
+8. [Local Quick Start](#8-local-quick-start)
+9. [Variable Group Reference](#9-variable-group-reference)
+10. [Pipeline Reference](#10-pipeline-reference)
+11. [Troubleshooting](#11-troubleshooting)
 
 ---
 
-## 1. Architecture Overview
+## 1. Project Goal
+
+Train and deploy a Logistic Regression model that predicts the likelihood of a bank customer subscribing to a term deposit. The model is trained on the Bank Marketing dataset and deployed as a scheduled **batch scoring pipeline** in Azure Machine Learning.
+
+---
+
+## 2. Architecture Overview
 
 ```
 Azure DevOps
 │
-├─[infra-pipeline.yml]────────► Bicep Templates
-│                                    │
-│                                    ▼
-│                             Azure Resource Group
-│                             ├─ Storage Account
-│                             │   ├─ training-data/         (input CSVs)
-│                             │   ├─ batch-input/           (scoring queue)
-│                             │   ├─ batch-predictions/     (output CSVs)
-│                             │   └─ models/                (model artefacts)
-│                             ├─ Azure ML Workspace
-│                             │   └─ cpu-cluster (scale-to-zero)
-│                             ├─ Azure Container Registry
-│                             ├─ Azure Key Vault
-│                             ├─ Application Insights
-│                             └─ AKS Cluster  (optional)
+├── [deploy-infrastructure.yml] ──► Bicep Templates
+│                                        │
+│                                        ▼
+│                                   ml-project-rg
+│                                   ├── Storage Account (marketingpropstg)
+│                                   │   ├── training-data/        (input CSVs)
+│                                   │   ├── batch-input/          (scoring queue)
+│                                   │   ├── batch-predictions/    (output CSVs)
+│                                   │   └── models/               (artefacts)
+│                                   ├── Azure ML Workspace (marketingprop-mlw)
+│                                   │   └── Compute Cluster (marketingpropcompute)
+│                                   ├── Azure Container Registry (marketingpropacr)
+│                                   ├── Azure Key Vault (marketingpropkv)
+│                                   └── Application Insights (marketingpropai)
 │
-├─[train-pipeline.yml]────────► AML Training Job
-│                                    │
-│                                    ▼
-│                             model.pkl → AML Model Registry
+├── [train-model.yml] ────────────► AML Training Job
+│                                        │
+│                                        ▼
+│                                   model.pkl → AML Model Registry
 │
-├─[batch-score-pipeline.yml]──► Download Model from Registry
-│                                    │
-│                                    ▼
-│                             score_batch.py → batch-predictions/
-│
-└─[deploy-pipeline.yml]──────► Docker Build → ACR → AKS
+└── [batch-scoring.yml] ──────────► Download Model from Registry
+                                         │
+                                         ▼
+                                    src/score_batch.py → batch-predictions/
 ```
-
-| Component | Role |
-|---|---|
-| Azure DevOps Pipelines | CI/CD orchestration |
-| Azure ML Workspace | Experiment tracking, model registry, compute management |
-| AML Compute Cluster | Scale-to-zero CPU cluster for training jobs |
-| Azure Container Registry | Docker image store for the scoring service |
-| Azure Blob Storage | Training data, batch inputs, prediction outputs, artefacts |
-| Azure Key Vault | Workspace secrets |
-| Application Insights | Monitoring and logging |
-| AKS (optional) | Real-time inference endpoint (FastAPI) |
-| Managed Identity | Passwordless auth — no stored credentials |
-
-See [docs/architecture.md](docs/architecture.md) for detailed component descriptions.
 
 ---
 
-## 2. Repository Structure
+## 3. Naming Convention
+
+All resources follow a consistent naming pattern based on the project name **"marketing-propensity"**:
+
+| Resource | Name | Scope |
+|---|---|---|
+| Azure ML Workspace | `marketingprop-mlw` | Resource group |
+| Storage Account | `marketingpropstg` | Global (must be unique) |
+| Container Registry | `marketingpropacr` | Global (must be unique) |
+| Key Vault | `marketingpropkv` | Global (must be unique) |
+| Application Insights | `marketingpropai` | Resource group |
+| Compute Cluster | `marketingpropcompute` | Workspace |
+
+> **If any globally-unique name is already taken**, append a short suffix (e.g. `marketingpropstg42`) in `infra/parameters.json`.
+
+---
+
+## 4. Repository Structure
 
 ```
 marketing-propensity/
 │
 ├── infra/
-│   ├── main.bicep                  # All Azure resources as Infrastructure as Code
+│   ├── main.bicep                  # Orchestration: calls all sub-modules
+│   ├── storage.bicep               # Storage Account + blob containers
+│   ├── aml-workspace.bicep         # AML Workspace + compute cluster
+│   ├── acr.bicep                   # Azure Container Registry
+│   ├── keyvault.bicep              # Azure Key Vault
 │   └── parameters.json             # ← EDIT THIS before deploying
 │
+├── pipelines/
+│   ├── deploy-infrastructure.yml   # Infra CI/CD (auto-triggered on infra/ changes)
+│   ├── train-model.yml             # Model training (manual trigger)
+│   └── batch-scoring.yml           # Batch scoring (manual or scheduled)
+│
 ├── src/
-│   ├── train/train.py              # Model training pipeline
-│   ├── score/score_batch.py        # Batch scoring CLI script
-│   ├── serve/app.py                # FastAPI real-time inference endpoint
-│   ├── register_model.py           # AML Model Registry helper (local use)
-│   └── utils/blob_utils.py         # Azure Blob Storage helpers
+│   ├── train.py                    # Model training script
+│   ├── score_batch.py              # Batch scoring script
+│   └── pipeline.py                 # AML pipeline orchestration (SDK v2)
 │
 ├── aml/
 │   ├── environment.yml             # Conda environment for AML compute
-│   └── job_train.yml               # AML command job definition
-│
-├── pipelines/
-│   ├── infra-pipeline.yml          # ADO: deploy Bicep infrastructure
-│   ├── train-pipeline.yml          # ADO: train and register model
-│   ├── batch-score-pipeline.yml    # ADO: batch predictions (weekly + manual)
-│   └── deploy-pipeline.yml         # ADO: build image and deploy to AKS
-│
-├── kubernetes/
-│   ├── deployment.yaml             # AKS Deployment manifest
-│   └── service.yaml                # AKS LoadBalancer Service
-│
-├── docs/
-│   └── architecture.md             # Detailed architecture documentation
+│   ├── job_train.yml               # AML command job definition
+│   └── register_model.py           # Model registry helper (local use)
 │
 ├── data/
-│   └── bank_marketing_data.csv     # Bank Marketing Dataset (UCI, 4,566 rows)
+│   └── bank_marketing_data.csv     # Training dataset
 │
-├── models/                         # Generated artefacts (model.pkl not in git)
-├── azure-pipelines.yml             # CI: lint + smoke tests on every push
-├── Dockerfile                      # FastAPI scoring service image
-├── requirements.txt                # Pinned Python dependencies
-└── .amlignore                      # Files excluded from AML job uploads
+├── models/                         # Local model artefacts (git-ignored)
+├── azure-pipelines.yml             # CI pipeline (runs on every push)
+├── Dockerfile                      # Container image for real-time serving
+└── requirements.txt                # Python dependencies
 ```
 
 ---
 
-## 3. Model Summary
+## 5. Prerequisites
 
-| Property | Value |
+Before you begin, ensure you have:
+
+| Requirement | Version / Notes |
 |---|---|
-| Algorithm | Logistic Regression (scikit-learn Pipeline) |
-| Framework | scikit-learn 1.3.0 |
-| Dataset | Bank Marketing (UCI) — 4,566 rows |
-| Target | `target` (1 = subscribed, 0 = did not subscribe) |
-| ROC-AUC | 0.704 |
-| Class balance | ~11.6% positive |
-| Features | 6 numeric + 9 categorical (15 total) |
-| Leakage columns removed | `duration`, `post_campaign_action` |
-
----
-
-## 4. Local Quick Start
-
-No Azure account required to train and score locally.
-
-```bash
-# 1. Clone
-git clone https://github.com/ramokhothoanedineoline-cyber/marketing-propensity.git
-cd marketing-propensity
-
-# 2. Create a virtual environment
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-
-# 3. Train the model
-python src/train/train.py
-# Output: models/model.pkl, models/metrics.json, models/classification_report.json
-
-# 4. Run batch scoring
-python src/score/score_batch.py
-# Output: outputs/predictions.csv
-
-# 5. Run the real-time API
-uvicorn src.serve.app:app --host 0.0.0.0 --port 5000 --reload
-# Docs: http://localhost:5000/docs
-```
-
----
-
-## 5. Assessment Deployment Guide
-
-Follow these steps to reproduce the full MLOps solution in your own Azure subscription.
-
-### Prerequisites
-
-| Requirement | Notes |
-|---|---|
-| Azure subscription | Any tier — free account works for evaluation |
-| Azure CLI ≥ 2.50 | `az --version` to check |
-| Azure DevOps account | Free at [dev.azure.com](https://dev.azure.com) |
-| Python 3.10 or 3.11 | For local steps |
+| Azure subscription | With Owner or Contributor access |
+| Azure CLI | `az --version` ≥ 2.50 |
+| Azure DevOps organisation | Free tier is sufficient |
 | Git | Any recent version |
+| Python | 3.10 (for local testing only) |
 
-Install the Azure CLI on Ubuntu/Debian:
-
+Install the Azure ML CLI extension:
 ```bash
-curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
-az login
+az extension add --name ml --yes
 ```
 
 ---
 
-### Step 1 — Fork and Clone
+## 6. Step-by-Step Deployment Guide
 
-Fork this repository to your own GitHub account, then clone it:
+### Step 1 — Clone the Repository
 
 ```bash
-git clone https://github.com/<your-username>/marketing-propensity.git
+git clone https://dev.azure.com/ramokhothoanedineo/marketing-propensity/_git/marketing-propensity
 cd marketing-propensity
 ```
 
 ---
 
-### Step 2 — Configure Infrastructure Parameters
+### Step 2 — Create an Azure Resource Group
 
-Open `infra/parameters.json` and replace every `CHANGE_ME` placeholder with globally unique names.
+```bash
+az login
+az account set --subscription "<YOUR_SUBSCRIPTION_ID>"
+
+az group create \
+  --name ml-project-rg \
+  --location eastus
+```
+
+> You can use any Azure region. Replace `eastus` with your preferred location.
+
+---
+
+### Step 3 — Configure Infrastructure Parameters
+
+Open `infra/parameters.json` and verify the values. The defaults follow the naming convention:
 
 ```json
 {
   "parameters": {
-    "prefix":             { "value": "mktprop" },
-    "location":           { "value": "eastus" },
-    "storageAccountName": { "value": "mktpropYOURINITIALS123" },
-    "keyVaultName":       { "value": "mktprop-kv-YOURINITIALS" },
-    "acrName":            { "value": "mktpropYOURINITIALSacr" },
-    "deployAks":          { "value": false }
+    "prefix":              { "value": "marketingprop" },
+    "location":            { "value": "eastus" },
+    "storageAccountName":  { "value": "marketingpropstg" },
+    "keyVaultName":        { "value": "marketingpropkv" },
+    "acrName":             { "value": "marketingpropacr" }
   }
 }
 ```
 
-**Naming constraints — these resources must be globally unique across all of Azure:**
+**If any globally-unique name is already taken**, add a short suffix:
+```json
+"storageAccountName": { "value": "marketingpropstg42" }
+```
 
-| Parameter | Constraints | Example |
+To check if a name is available:
+```bash
+az storage account check-name --name marketingpropstg
+az acr check-name --name marketingpropacr
+```
+
+---
+
+### Step 4 — Set Up Azure DevOps
+
+#### 4a. Create or use an existing Azure DevOps project
+
+Navigate to [https://dev.azure.com](https://dev.azure.com) and open your organisation. The project for this repo is **marketing-propensity**.
+
+#### 4b. Create a Service Connection
+
+1. Go to **Project Settings → Service Connections → New service connection**
+2. Select **Azure Resource Manager → Service principal (automatic)**
+3. Scope to your **Subscription** and set the **Resource Group** to `ml-project-rg`
+4. Name it exactly: **`azure-service-connection`**
+5. Tick **Grant access permission to all pipelines** → **Save**
+
+> The service connection name is referenced by `$(AZURE_SERVICE_CONNECTION)` in all pipelines.
+
+---
+
+### Step 5 — Create the Variable Group
+
+1. Go to **Pipelines → Library → + Variable group**
+2. Name it exactly: **`mlops-variables`**
+3. Add the following variables:
+
+| Variable | Value | Secret? |
 |---|---|---|
-| `storageAccountName` | 3–24 chars, **lowercase letters and digits only** (no hyphens) | `mktpropjd8f2` |
-| `keyVaultName` | 3–24 chars, alphanumeric and hyphens | `mktprop-kv-jd8f` |
-| `acrName` | 5–50 chars, **alphanumeric only** (no hyphens) | `mktpropjd8f2acr` |
+| `AZURE_SERVICE_CONNECTION` | `azure-service-connection` | No |
+| `AZURE_SUBSCRIPTION_ID` | Your subscription ID | No |
+| `AZURE_RESOURCE_GROUP` | `ml-project-rg` | No |
+| `AZURE_LOCATION` | `eastus` | No |
+| `AML_WORKSPACE_NAME` | *(leave blank — filled after Step 7)* | No |
+| `STORAGE_ACCOUNT_NAME` | *(leave blank — filled after Step 7)* | No |
+| `ACR_NAME` | *(leave blank — filled after Step 7)* | No |
 
-**Tip:** Append your initials and a short random number to guarantee uniqueness.
-
-> Set `"deployAks": true` only if you want to test real-time inference. This adds ~15 minutes of deploy time and incurs additional cost.
-
----
-
-### Step 3 — Set Up Azure DevOps
-
-#### 3a. Create an organisation and project
-
-1. Go to [dev.azure.com](https://dev.azure.com) → **New organisation** (or reuse an existing one)
-2. Create a new project: **marketing-propensity**
-
-#### 3b. Create a Service Connection
-
-Give Azure DevOps permission to deploy to your subscription:
-
-1. **Project Settings → Service connections → New service connection**
-2. Type: **Azure Resource Manager → Service principal (automatic)**
-3. Scope: **Subscription** → select your subscription
-4. Name it: **`azure-service-connection`**
-5. Tick **Grant access permission to all pipelines → Save**
-
-#### 3c. Create the Variable Group
-
-1. **Pipelines → Library → + Variable group**
-2. Name the group exactly: **`mlops-variables`**
-3. Add these four variables now:
-
-| Variable | Value |
-|---|---|
-| `AZURE_SERVICE_CONNECTION` | `azure-service-connection` |
-| `AZURE_SUBSCRIPTION_ID` | Your subscription ID (`az account show --query id -o tsv`) |
-| `AZURE_RESOURCE_GROUP` | Your chosen resource group name, e.g. `marketing-propensity-rg` |
-| `AZURE_LOCATION` | Azure region matching `parameters.json`, e.g. `eastus` |
-
-> The remaining variables (`AML_WORKSPACE_NAME`, `STORAGE_ACCOUNT_NAME`, `ACR_NAME`) are added in **Step 5** after infrastructure is deployed.
-
-4. Click **Save**
-
-#### 3d. Import the four pipelines
-
-For each pipeline below, go to **Pipelines → New pipeline → GitHub → select your fork → Existing Azure Pipelines YAML file**:
-
-| Pipeline name | YAML path |
-|---|---|
-| `infra-deploy` | `pipelines/infra-pipeline.yml` |
-| `model-train` | `pipelines/train-pipeline.yml` |
-| `batch-score` | `pipelines/batch-score-pipeline.yml` |
-| `model-deploy` | `pipelines/deploy-pipeline.yml` |
+4. Click **Save**.
 
 ---
 
-### Step 4 — Deploy Infrastructure
+### Step 6 — Register Azure DevOps Pipelines
 
-**Option A — via the ADO pipeline (recommended):**
+Register each pipeline YAML file in Azure DevOps. You can do this via the UI or the Azure DevOps CLI.
 
-Run the **`infra-deploy`** pipeline: **Pipelines → infra-deploy → Run pipeline**
+#### Option A — Azure DevOps UI (recommended for first-time setup)
 
-**Option B — directly from the Azure CLI:**
+For each of the four pipeline files below:
+1. Go to **Pipelines → New Pipeline**
+2. Select **Azure Repos Git** → choose the `marketing-propensity` repository
+3. Select **Existing Azure Pipelines YAML file**
+4. Choose the YAML path from the table below
+5. Click **Continue → Save** (do not run yet)
+
+| Pipeline Name | YAML File |
+|---|---|
+| `1-CI` | `azure-pipelines.yml` |
+| `2-Deploy-Infrastructure` | `pipelines/deploy-infrastructure.yml` |
+| `3-Train-Model` | `pipelines/train-model.yml` |
+| `4-Batch-Scoring` | `pipelines/batch-scoring.yml` |
+
+#### Option B — Azure DevOps CLI
 
 ```bash
-# Create the resource group
-az group create \
-  --name    <AZURE_RESOURCE_GROUP> \
-  --location <AZURE_LOCATION>
+az devops configure --defaults \
+  organization=https://dev.azure.com/<YOUR_ORG> \
+  project=marketing-propensity
 
-# Validate (dry run — no resources created)
-az bicep install
-az deployment group validate \
-  --resource-group <AZURE_RESOURCE_GROUP> \
+# Register each pipeline
+az pipelines create --name "1-CI" \
+  --yaml-path azure-pipelines.yml \
+  --repository marketing-propensity --repository-type tfsgit \
+  --branch main --skip-first-run
+
+az pipelines create --name "2-Deploy-Infrastructure" \
+  --yaml-path pipelines/deploy-infrastructure.yml \
+  --repository marketing-propensity --repository-type tfsgit \
+  --branch main --skip-first-run
+
+az pipelines create --name "3-Train-Model" \
+  --yaml-path pipelines/train-model.yml \
+  --repository marketing-propensity --repository-type tfsgit \
+  --branch main --skip-first-run
+
+az pipelines create --name "4-Batch-Scoring" \
+  --yaml-path pipelines/batch-scoring.yml \
+  --repository marketing-propensity --repository-type tfsgit \
+  --branch main --skip-first-run
+```
+
+---
+
+### Step 7 — Deploy Infrastructure
+
+**Trigger automatically:** Push any change to a file in `infra/` to the `main` branch — the `2-Deploy-Infrastructure` pipeline will trigger automatically.
+
+**Trigger manually:**
+1. Go to **Pipelines → 2-Deploy-Infrastructure → Run pipeline**
+2. Select `main` branch → **Run**
+
+Or deploy directly with the Azure CLI (no Azure DevOps required):
+```bash
+az deployment group create \
+  --resource-group ml-project-rg \
   --template-file  infra/main.bicep \
   --parameters     infra/parameters.json
-
-# Deploy
-az deployment group create \
-  --resource-group <AZURE_RESOURCE_GROUP> \
-  --template-file  infra/main.bicep \
-  --parameters     infra/parameters.json \
-  --output         table
 ```
 
-Deployment takes approximately **8–12 minutes**. When it completes, all resource names are printed in the outputs.
+The deployment takes approximately **10–15 minutes**. When complete, the pipeline logs will print the output values you need for the next step.
 
 ---
 
-### Step 5 — Update the Variable Group
+### Step 8 — Update Variable Group with Deployment Outputs
 
-After deployment, retrieve the resource names:
+After the infrastructure pipeline completes, copy the printed output values into the `mlops-variables` variable group:
 
+```
+AML_WORKSPACE_NAME   = marketingprop-mlw
+STORAGE_ACCOUNT_NAME = marketingpropstg    (or your unique variant)
+ACR_NAME             = marketingpropacr    (or your unique variant)
+```
+
+To retrieve outputs at any time:
 ```bash
 az deployment group show \
-  --resource-group <AZURE_RESOURCE_GROUP> \
-  --name           main \
-  --query          properties.outputs \
-  --output         table
+  --resource-group ml-project-rg \
+  --name main \
+  --query properties.outputs
 ```
 
-Add these values to the **`mlops-variables`** variable group:
-
-| Variable | Bicep output key |
-|---|---|
-| `AML_WORKSPACE_NAME` | `amlWorkspaceName` |
-| `STORAGE_ACCOUNT_NAME` | `storageAccountName` |
-| `ACR_NAME` | `acrName` |
-| `AKS_CLUSTER_NAME` | `aksClusterName` (only if `deployAks = true`) |
+1. Go to **Pipelines → Library → mlops-variables**
+2. Fill in `AML_WORKSPACE_NAME`, `STORAGE_ACCOUNT_NAME`, `ACR_NAME`
+3. Click **Save**
 
 ---
 
-### Step 6 — Run the Training Pipeline
+### Step 9 — Run the Training Pipeline
 
-Trigger the **`model-train`** pipeline: **Pipelines → model-train → Run pipeline**
+1. Go to **Pipelines → 3-Train-Model → Run pipeline**
+2. Leave **Force retrain** unchecked (or check it to overwrite an existing model)
+3. Click **Run**
 
-The pipeline:
-1. Uploads `data/bank_marketing_data.csv` to AML as a versioned data asset
-2. Registers the conda environment on AML compute (idempotent)
-3. Submits a training job to `cpu-cluster` (~5–10 min on `Standard_DS3_v2`)
-4. Streams logs and waits for completion
-5. Downloads and registers the model as `marketing-propensity-model` in AML Model Registry
+The pipeline will:
+- Register `bank_marketing_data.csv` as an AML data asset
+- Register the conda environment in AML
+- Submit the training job to the `marketingpropcompute` cluster
+- Stream logs until the job completes
+- Register the trained `model.pkl` in the AML Model Registry as `marketing-propensity-model`
 
-**Verify the registered model:**
+**Expected duration:** 15–30 minutes (includes cluster spin-up time).
 
+To verify the model was registered:
 ```bash
 az ml model list \
-  --workspace-name <AML_WORKSPACE_NAME> \
-  --resource-group <AZURE_RESOURCE_GROUP> \
-  --output table
+  --name           marketing-propensity-model \
+  --workspace-name marketingprop-mlw \
+  --resource-group ml-project-rg \
+  -o table
 ```
 
 ---
 
-### Step 7 — Run Batch Scoring
+### Step 10 — Upload Batch Input Data
 
-#### 7a. Prepare the batch input file
+Before running batch scoring, upload the input CSV to the `batch-input` blob container.
 
-The input file must have the same columns as the training data **without** the target column:
-
-```bash
-python - <<'EOF'
-import pandas as pd
-df = pd.read_csv('data/bank_marketing_data.csv', sep=';')
-df.drop(columns=['y'], errors='ignore').to_csv('data/batch_input.csv', index=False)
-print(f"Created data/batch_input.csv  ({len(df)} rows)")
-EOF
-```
-
-#### 7b. Upload the batch input to blob storage
+The input file must contain the same columns as the training data (without the `target` column).
 
 ```bash
+# Use the training data as a test batch input
 az storage blob upload \
-  --account-name   <STORAGE_ACCOUNT_NAME> \
+  --account-name   marketingpropstg \
   --container-name batch-input \
   --name           batch_input.csv \
-  --file           data/batch_input.csv \
+  --file           data/bank_marketing_data.csv \
   --auth-mode      login
 ```
 
-#### 7c. Trigger the batch-score pipeline
+---
 
-**Pipelines → batch-score → Run pipeline**
+### Step 11 — Run the Batch Scoring Pipeline
 
-The pipeline downloads the model, scores the input, and uploads results to `batch-predictions/`.
+#### Option A — Azure DevOps pipeline (recommended)
 
-#### 7d. Retrieve prediction results
+1. Go to **Pipelines → 4-Batch-Scoring → Run pipeline**
+2. Click **Run**
+
+The pipeline will:
+- Download the latest registered model from the AML Model Registry
+- Download `batch_input.csv` from the `batch-input` blob container
+- Run `src/score_batch.py` to generate predictions
+- Upload `predictions.csv` to the `batch-predictions` blob container
+
+Predictions are also published as a pipeline artefact accessible from the run page.
+
+**Scheduled runs:** The pipeline is configured to run automatically every **Monday at 06:00 UTC** when there are changes on `main`.
+
+#### Option B — Python SDK (programmatic submission)
 
 ```bash
-# List available prediction files
-az storage blob list \
-  --account-name   <STORAGE_ACCOUNT_NAME> \
-  --container-name batch-predictions \
-  --auth-mode      login \
-  --output         table
+pip install -r requirements.txt
 
-# Download the predictions
+python src/pipeline.py \
+  --subscription_id <YOUR_SUBSCRIPTION_ID> \
+  --resource_group  ml-project-rg \
+  --workspace_name  marketingprop-mlw \
+  --batch_input_path azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
+```
+
+To retrieve predictions from blob storage:
+```bash
 az storage blob download \
-  --account-name   <STORAGE_ACCOUNT_NAME> \
+  --account-name   marketingpropstg \
   --container-name batch-predictions \
-  --name           <blob-name-from-list-above> \
+  --name           "<run_date>_build<id>/predictions.csv" \
   --file           predictions.csv \
   --auth-mode      login
-
-head -5 predictions.csv
 ```
 
 ---
 
-### Step 8 — (Optional) Deploy Real-Time API
+## 7. Running the Pipeline via Python SDK
 
-> Requires `deployAks = true` in `infra/parameters.json` before infrastructure deployment, and `AKS_CLUSTER_NAME` set in the variable group.
+`src/pipeline.py` submits the batch scoring pipeline programmatically using the Azure ML SDK v2.
 
-Trigger **`model-deploy`**: **Pipelines → model-deploy → Run pipeline**
-
-This builds the Docker image, pushes it to ACR, and performs a rolling AKS deployment.
+### Setup
 
 ```bash
-# Get the external IP
-kubectl get svc marketing-propensity-service
+pip install azure-ai-ml azure-identity
+```
 
-# Health check
-curl http://<EXTERNAL-IP>/health
+### Submit the pipeline
 
-# Predict
-curl -X POST http://<EXTERNAL-IP>/predict \
-  -H "Content-Type: application/json" \
-  -d '{
-    "age": 35, "balance": 2000, "day": 5, "campaign": 1,
-    "pdays": -1, "previous": 0, "job": "admin.", "marital": "married",
-    "education": "secondary", "default": "no", "housing": "yes",
-    "loan": "no", "contact": "cellular", "month": "may", "poutcome": "unknown"
-  }'
+```bash
+python src/pipeline.py \
+  --subscription_id  $AZURE_SUBSCRIPTION_ID \
+  --resource_group   ml-project-rg \
+  --workspace_name   marketingprop-mlw \
+  --model_name       marketing-propensity-model \
+  --compute          marketingpropcompute \
+  --batch_input_path azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
+```
+
+The script uses `DefaultAzureCredential`, which resolves credentials in this order:
+1. Environment variables (`AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`)
+2. Managed Identity (when running inside Azure)
+3. Azure CLI (`az login`)
+
+---
+
+## 8. Local Quick Start
+
+To train and score locally (no Azure required):
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+source .venv/bin/activate          # Linux/macOS
+# .venv\Scripts\activate           # Windows
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Train the model
+python src/train.py \
+  --data_path data/bank_marketing_data.csv \
+  --output_dir models
+
+# 4. Run batch scoring
+python src/score_batch.py \
+  --data_path   data/bank_marketing_data.csv \
+  --model_path  models/model.pkl \
+  --output_path outputs/predictions.csv
 ```
 
 ---
 
-## 6. Variable Group Reference
+## 9. Variable Group Reference
 
-### Group name: `mlops-variables`
+The variable group `mlops-variables` must exist in Azure DevOps before running any pipeline:
 
-| Variable | Required by | Set when | Description |
+| Variable | Description | Example Value |
+|---|---|---|
+| `AZURE_SERVICE_CONNECTION` | ADO service connection name | `azure-service-connection` |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` |
+| `AZURE_RESOURCE_GROUP` | Target resource group | `ml-project-rg` |
+| `AZURE_LOCATION` | Azure region | `eastus` |
+| `AML_WORKSPACE_NAME` | AML workspace name (from infra output) | `marketingprop-mlw` |
+| `STORAGE_ACCOUNT_NAME` | Storage account name (from infra output) | `marketingpropstg` |
+| `ACR_NAME` | Container registry name (from infra output) | `marketingpropacr` |
+
+---
+
+## 10. Pipeline Reference
+
+| Pipeline | YAML File | Trigger | Purpose |
 |---|---|---|---|
-| `AZURE_SERVICE_CONNECTION` | All pipelines | Before Step 4 | ADO service connection name |
-| `AZURE_SUBSCRIPTION_ID` | All pipelines | Before Step 4 | Azure subscription ID |
-| `AZURE_RESOURCE_GROUP` | All pipelines | Before Step 4 | Target resource group name |
-| `AZURE_LOCATION` | Infra pipeline | Before Step 4 | Azure region (e.g. `eastus`) |
-| `AML_WORKSPACE_NAME` | Train, Score | After Step 4 | From Bicep output `amlWorkspaceName` |
-| `STORAGE_ACCOUNT_NAME` | Train, Score | After Step 4 | From Bicep output `storageAccountName` |
-| `ACR_NAME` | Deploy | After Step 4 | From Bicep output `acrName` |
-| `AKS_CLUSTER_NAME` | Deploy | After Step 4 | From Bicep output (if AKS enabled) |
-| `MODEL_VERSION` | Deploy | After Step 6 | Current model version number |
+| `1-CI` | `azure-pipelines.yml` | Push to `main`, `feature/*`, `bugfix/*` | Lint + smoke tests |
+| `2-Deploy-Infrastructure` | `pipelines/deploy-infrastructure.yml` | Push to `main` on `infra/**` changes | Deploy Bicep templates |
+| `3-Train-Model` | `pipelines/train-model.yml` | Manual | Train model on AML, register in Model Registry |
+| `4-Batch-Scoring` | `pipelines/batch-scoring.yml` | Manual or weekly Monday 06:00 UTC | Download model → score → upload predictions |
 
 ---
 
-## 7. Pipeline Reference
+## 11. Troubleshooting
 
-| File | Trigger | Purpose |
-|---|---|---|
-| `pipelines/infra-pipeline.yml` | Push to `infra/**` or manual | Deploy Bicep infrastructure |
-| `pipelines/train-pipeline.yml` | Manual | Train model and register in AML |
-| `pipelines/batch-score-pipeline.yml` | Manual + Monday 06:00 UTC | Run batch predictions |
-| `pipelines/deploy-pipeline.yml` | Manual | Build Docker image and deploy to AKS |
-| `azure-pipelines.yml` | Push to `main` | CI: lint and smoke tests |
+### "The storage account name is not available"
+The name `marketingpropstg` is taken globally. Add a unique suffix in `infra/parameters.json`:
+```json
+"storageAccountName": { "value": "marketingpropstg42" }
+```
+Then update `STORAGE_ACCOUNT_NAME` in the `mlops-variables` variable group after redeployment.
 
----
+### "No module named 'azureml'"
+Run:
+```bash
+pip install -r requirements.txt
+```
 
-## 8. API Reference
+### "Model not found at models/model.pkl"
+Train the model first:
+```bash
+python src/train.py --data_path data/bank_marketing_data.csv --output_dir models
+```
 
-Endpoints served by the FastAPI scoring service (`src/serve/app.py`):
+### Training pipeline fails with "Compute not found"
+Ensure the infrastructure has been deployed and the compute cluster `marketingpropcompute` exists in the workspace:
+```bash
+az ml compute show \
+  --name           marketingpropcompute \
+  --workspace-name marketingprop-mlw \
+  --resource-group ml-project-rg
+```
 
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Liveness probe — always returns 200 OK |
-| `/ready` | GET | Readiness probe — 200 when model is loaded |
-| `/predict` | POST | Returns predicted class and propensity score |
-| `/docs` | GET | Interactive Swagger UI |
+### "Authentication failed" on git push
+Re-embed your PAT:
+```bash
+git remote set-url origin \
+  "https://<USERNAME>:<PAT>@dev.azure.com/<ORG>/marketing-propensity/_git/marketing-propensity"
+```
 
----
+### Batch scoring pipeline fails with "No model named 'marketing-propensity-model'"
+Run the training pipeline (`3-Train-Model`) first to register a model in the AML Model Registry.
 
-## 9. Troubleshooting
-
-**`storageAccountName` validation error during Bicep deploy**
-> Storage account names must be 3–24 lowercase letters and digits only. Remove any hyphens or uppercase characters from your `storageAccountName` value.
-
-**Key Vault name already exists**
-> Key Vault has a 7-day soft-delete period. Purge the old vault or choose a new name:
-> ```bash
-> az keyvault purge --name <keyVaultName> --location <location>
-> ```
-
-**AML workspace deployment fails with "does not have authorization"**
-> This is an RBAC propagation timing issue. The Bicep uses `SystemAssigned` identity for the AML workspace to avoid this. If it persists, wait 2–3 minutes and redeploy — ARM deployments are idempotent.
-
-**Training job fails with `ModuleNotFoundError: sklearn`**
-> The AML environment may not have been created yet. The `model-train` pipeline registers it automatically, or run:
-> ```bash
-> az ml environment create \
->   --file aml/environment.yml \
->   --workspace-name <AML_WORKSPACE_NAME> \
->   --resource-group <AZURE_RESOURCE_GROUP>
-> ```
-
-**Batch scoring fails — `batch_input.csv` not found**
-> Upload the input file to the `batch-input` container first (Step 7b).
-
-**`az ml` commands fail with "extension not found"**
-> Install the Azure ML CLI extension:
-> ```bash
-> az extension add --name ml
-> ```
