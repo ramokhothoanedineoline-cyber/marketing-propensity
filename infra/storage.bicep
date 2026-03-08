@@ -19,6 +19,9 @@
 param location string
 param storageAccountName string
 param managedIdentityPrincipalId string
+// Set true to skip role assignment creation when they already exist
+// (prevents RoleAssignmentExists errors on re-deployments)
+param skipRoleAssignments bool = false
 
 var storageBlobDataContributorId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
@@ -76,7 +79,7 @@ resource containerModels 'Microsoft.Storage/storageAccounts/blobServices/contain
 // ---------------------------------------------------------------------------
 // RBAC: grant Managed Identity Storage Blob Data Contributor on this account
 // ---------------------------------------------------------------------------
-resource roleMiStorage 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource roleMiStorage 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
   name: guid(storage.id, managedIdentityPrincipalId, 'storageBlobDataContributor')
   scope: storage
   properties: {

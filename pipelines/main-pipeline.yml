@@ -196,11 +196,26 @@ stages:
               inlineScript: |
                 az bicep install
 
+                # Skip role assignment creation if storage already exists
+                # (prevents RoleAssignmentExists errors on re-deployments)
+                STORAGE_EXISTS=$(az storage account show \
+                  --name $(STORAGE_ACCOUNT_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query name -o tsv 2>/dev/null || echo "")
+
+                if [ -n "$STORAGE_EXISTS" ]; then
+                  echo "Existing infrastructure detected — skipping role assignment creation"
+                  SKIP_RBAC="skipRoleAssignments=true"
+                else
+                  echo "Fresh deployment — creating role assignments"
+                  SKIP_RBAC="skipRoleAssignments=false"
+                fi
+
                 echo "=== Deploying infra/main.bicep to $(AZURE_RESOURCE_GROUP) ==="
                 az deployment group create \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
-                  --parameters     infra/parameters.json \
+                  --parameters     infra/parameters.json $SKIP_RBAC \
                   --mode           Incremental \
                   --query          properties.provisioningState \
                   --output         tsv

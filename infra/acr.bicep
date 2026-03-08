@@ -15,6 +15,9 @@
 param location string
 param acrName string
 param managedIdentityPrincipalId string
+// Set true to skip role assignment creation when they already exist
+// (prevents RoleAssignmentExists errors on re-deployments)
+param skipRoleAssignments bool = false
 
 var acrPullId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
@@ -40,7 +43,7 @@ resource acr 'Microsoft.ContainerRegistry/registries@2023-01-01-preview' = {
 // ---------------------------------------------------------------------------
 // RBAC role assignments scoped to this registry
 // ---------------------------------------------------------------------------
-resource roleMiAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource roleMiAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
   name: guid(acr.id, managedIdentityPrincipalId, 'acrPull')
   scope: acr
   properties: {
@@ -50,7 +53,7 @@ resource roleMiAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-resource roleMiAcrPush 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource roleMiAcrPush 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
   name: guid(acr.id, managedIdentityPrincipalId, 'acrPush')
   scope: acr
   properties: {

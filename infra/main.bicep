@@ -64,6 +64,9 @@ param appInsightsName string = '${prefix}ai'
 @description('User-assigned managed identity name')
 param managedIdentityName string = '${prefix}-identity'
 
+@description('Set to true when re-deploying on existing infra to skip role assignments that already exist')
+param skipRoleAssignments bool = false
+
 // ---------------------------------------------------------------------------
 // Derived names (unique within the resource group — not globally)
 // ---------------------------------------------------------------------------
@@ -119,6 +122,7 @@ module storage 'storage.bicep' = {
     location: location
     storageAccountName: storageAccountName
     managedIdentityPrincipalId: managedIdentity.properties.principalId
+    skipRoleAssignments: skipRoleAssignments
   }
 }
 
@@ -142,6 +146,7 @@ module acr 'acr.bicep' = {
     location: location
     acrName: acrName
     managedIdentityPrincipalId: managedIdentity.properties.principalId
+    skipRoleAssignments: skipRoleAssignments
   }
 }
 
