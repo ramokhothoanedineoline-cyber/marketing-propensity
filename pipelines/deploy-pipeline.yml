@@ -77,34 +77,30 @@ stages:
     displayName: 'Deploy to AKS (${{ parameters.environment }})'
     dependsOn: Build
     jobs:
-      - deployment: DeployAKS
+      - job: DeployAKS
         displayName: 'Rolling deploy to ${{ parameters.environment }}'
-        environment: ${{ parameters.environment }}
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - task: AzureCLI@2
-                  displayName: 'Apply Kubernetes manifests'
-                  inputs:
-                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: 'bash'
-                    scriptLocation: 'inlineScript'
-                    inlineScript: |
-                      az aks get-credentials \
-                        --resource-group $(AZURE_RESOURCE_GROUP) \
-                        --name $(AKS_CLUSTER_NAME) \
-                        --overwrite-existing
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Apply Kubernetes manifests'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az aks get-credentials \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --name $(AKS_CLUSTER_NAME) \
+                  --overwrite-existing
 
-                      # Substitute IMAGE_TAG and MODEL_VERSION into the manifest
-                      sed \
-                        -e "s|\$(IMAGE_TAG)|$(IMAGE_TAG)|g" \
-                        -e "s|\$(MODEL_VERSION)|$(MODEL_VERSION)|g" \
-                        kubernetes/deployment.yaml | kubectl apply -f -
+                # Substitute IMAGE_TAG and MODEL_VERSION into the manifest
+                sed \
+                  -e "s|\$(IMAGE_TAG)|$(IMAGE_TAG)|g" \
+                  -e "s|\$(MODEL_VERSION)|$(MODEL_VERSION)|g" \
+                  kubernetes/deployment.yaml | kubectl apply -f -
 
-                      kubectl apply -f kubernetes/service.yaml
+                kubectl apply -f kubernetes/service.yaml
 
-                      kubectl rollout status deployment/marketing-propensity \
-                        --timeout=300s
+                kubectl rollout status deployment/marketing-propensity \
+                  --timeout=300s
 
-                      echo "Deployment successful: $(FULL_IMAGE)"
+                echo "Deployment successful: $(FULL_IMAGE)"

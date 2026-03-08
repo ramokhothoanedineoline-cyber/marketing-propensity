@@ -78,64 +78,60 @@ stages:
         ne(variables['Build.Reason'], 'PullRequest')
       )
     jobs:
-      - deployment: DeployBicep
+      - job: DeployBicep
         displayName: 'Deploy Bicep to $(AZURE_RESOURCE_GROUP)'
-        environment: infrastructure
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - checkout: self
+        steps:
+          - checkout: self
 
-                - task: AzureCLI@2
-                  displayName: 'Ensure resource group exists'
-                  inputs:
-                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: bash
-                    scriptLocation: inlineScript
-                    inlineScript: |
-                      az group create \
-                        --name     $(AZURE_RESOURCE_GROUP) \
-                        --location $(AZURE_LOCATION) \
-                        --output   none
-                      echo "Resource group ready: $(AZURE_RESOURCE_GROUP)"
+          - task: AzureCLI@2
+            displayName: 'Ensure resource group exists'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az group create \
+                  --name     $(AZURE_RESOURCE_GROUP) \
+                  --location $(AZURE_LOCATION) \
+                  --output   none
+                echo "Resource group ready: $(AZURE_RESOURCE_GROUP)"
 
-                - task: AzureCLI@2
-                  displayName: 'Deploy Bicep template'
-                  inputs:
-                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: bash
-                    scriptLocation: inlineScript
-                    inlineScript: |
-                      az bicep install
+          - task: AzureCLI@2
+            displayName: 'Deploy Bicep template'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az bicep install
 
-                      OUTPUTS=$(az deployment group create \
-                        --resource-group $(AZURE_RESOURCE_GROUP) \
-                        --template-file  infra/main.bicep \
-                        --parameters     infra/parameters.json \
-                        --query          properties.outputs \
-                        --output         json)
+                OUTPUTS=$(az deployment group create \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --template-file  infra/main.bicep \
+                  --parameters     infra/parameters.json \
+                  --query          properties.outputs \
+                  --output         json)
 
-                      echo "$OUTPUTS" | python3 -m json.tool
+                echo "$OUTPUTS" | python3 -m json.tool
 
-                      # Helper to extract a named output value
-                      extract() {
-                        echo "$OUTPUTS" | python3 -c \
-                          "import sys,json; d=json.load(sys.stdin); print(d.get('$1',{}).get('value',''))"
-                      }
+                # Helper to extract a named output value
+                extract() {
+                  echo "$OUTPUTS" | python3 -c \
+                    "import sys,json; d=json.load(sys.stdin); print(d.get('$1',{}).get('value',''))"
+                }
 
-                      AML_WS=$(extract amlWorkspaceName)
-                      STORAGE=$(extract storageAccountName)
-                      ACR=$(extract acrName)
-                      AKS=$(extract aksClusterName)
+                AML_WS=$(extract amlWorkspaceName)
+                STORAGE=$(extract storageAccountName)
+                ACR=$(extract acrName)
+                AKS=$(extract aksClusterName)
 
-                      echo ""
-                      echo "====================================================="
-                      echo "DEPLOYMENT COMPLETE"
-                      echo "Update your mlops-variables variable group with:"
-                      echo ""
-                      echo "  AML_WORKSPACE_NAME   = $AML_WS"
-                      echo "  STORAGE_ACCOUNT_NAME = $STORAGE"
-                      echo "  ACR_NAME             = $ACR"
-                      echo "  AKS_CLUSTER_NAME     = $AKS"
-                      echo "====================================================="
+                echo ""
+                echo "====================================================="
+                echo "DEPLOYMENT COMPLETE"
+                echo "Update your mlops-variables variable group with:"
+                echo ""
+                echo "  AML_WORKSPACE_NAME   = $AML_WS"
+                echo "  STORAGE_ACCOUNT_NAME = $STORAGE"
+                echo "  ACR_NAME             = $ACR"
+                echo "  AKS_CLUSTER_NAME     = $AKS"
+                echo "====================================================="
