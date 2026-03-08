@@ -1,80 +1,86 @@
 # =============================================================================
 # infra-pipeline.yml — Azure DevOps: Infrastructure Deployment Pipeline
 #
-# Trigger : manual OR when infra/ or parameters change (PR to main)
-# Purpose :
-#   1. Validate the Bicep template (what-if analysis)
-#   2. Deploy all Azure resources into ml-project-rg
-#   3. Export Bicep outputs as pipeline variables for downstream pipelines
+# Trigger : push to main (when infra/ files change) OR manual run
+# Stages  : 1. Validate (Bicep what-if, runs on PRs too)
+#           2. Deploy   (only on merges to main)
 #
-# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
-#   AZURE_SERVICE_CONNECTION   Service connection to your subscription
-#   AZURE_SUBSCRIPTION_ID
-#   AZURE_RESOURCE_GROUP       ml-project-rg
-#   AZURE_LOCATION             eastus (or your preferred region)
+# PREREQUISITES — Variable Group "mlops-variables" must contain:
+#   AZURE_SERVICE_CONNECTION   ADO service connection name
+#   AZURE_SUBSCRIPTION_ID      Azure subscription ID
+#   AZURE_RESOURCE_GROUP       Target resource group (created if not exists)
+#   AZURE_LOCATION             Azure region, e.g. eastus
+#
+# AFTER this pipeline succeeds, add the printed Bicep outputs to
+# the same variable group:
+#   AML_WORKSPACE_NAME         (from deployment output)
+#   STORAGE_ACCOUNT_NAME       (from deployment output)
+#   ACR_NAME                   (from deployment output)
+#   AKS_CLUSTER_NAME           (only if deployAks = true)
 # =============================================================================
 
 trigger:
   branches:
-    include:
-      - main
+    include: [main]
   paths:
-    include:
-      - infra/**
+    include: [infra/**]
 
 pr:
   branches:
-    include:
-      - main
+    include: [main]
   paths:
-    include:
-      - infra/**
+    include: [infra/**]
 
 pool:
-  vmImage: 'ubuntu-latest'
+  vmImage: ubuntu-latest
 
 variables:
-  - group: mlops-secrets
-  - name: RESOURCE_GROUP
-    value: ml-project-rg
+  - group: mlops-variables
 
 stages:
   # ---------------------------------------------------------------------------
-  # Stage 1: Validate — runs on all pushes and PRs (no deployment)
+  # Stage 1: Validate — runs on PRs and pushes (read-only, no deployment)
   # ---------------------------------------------------------------------------
   - stage: Validate
-    displayName: 'Validate Bicep Template'
+    displayName: 'Validate Bicep (what-if)'
     jobs:
       - job: Validate
-        displayName: 'Bicep what-if (dry run)'
+        displayName: 'Bicep what-if dry run'
         steps:
           - task: AzureCLI@2
-            displayName: 'az deployment what-if'
+            displayName: 'Install Bicep and run what-if'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: 'bash'
-              scriptLocation: 'inlineScript'
+              scriptType: bash
+              scriptLocation: inlineScript
               inlineScript: |
                 az bicep install
-                az bicep upgrade
-
+                az group create \
+                  --name     $(AZURE_RESOURCE_GROUP) \
+                  --location $(AZURE_LOCATION) \
+                  --output   none || true
                 az deployment group what-if \
-                  --resource-group $(RESOURCE_GROUP) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
                   --parameters     infra/parameters.json \
-                  --subscription   $(AZURE_SUBSCRIPTION_ID)
+                  --no-pretty-print
 
   # ---------------------------------------------------------------------------
-  # Stage 2: Deploy — runs only on pushes to main (not on PRs)
+  # Stage 2: Deploy — runs only on merges to main (not PRs)
   # ---------------------------------------------------------------------------
   - stage: Deploy
-    displayName: 'Deploy Infrastructure to ml-project-rg'
+    displayName: 'Deploy Infrastructure'
     dependsOn: Validate
-    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    condition: >
+      and(
+        succeeded(),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
     jobs:
       - deployment: DeployBicep
-        displayName: 'Deploy Bicep to ml-project-rg'
-        environment: 'infrastructure'
+        displayName: 'Deploy Bicep to $(AZURE_RESOURCE_GROUP)'
+        environment: infrastructure
         strategy:
           runOnce:
             deploy:
@@ -85,89 +91,51 @@ stages:
                   displayName: 'Ensure resource group exists'
                   inputs:
                     azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: 'bash'
-                    scriptLocation: 'inlineScript'
+                    scriptType: bash
+                    scriptLocation: inlineScript
                     inlineScript: |
                       az group create \
-                        --name     $(RESOURCE_GROUP) \
+                        --name     $(AZURE_RESOURCE_GROUP) \
                         --location $(AZURE_LOCATION) \
-                        --tags     project=marketing-propensity environment=dev \
                         --output   none
-                      echo "Resource group ready: $(RESOURCE_GROUP)"
+                      echo "Resource group ready: $(AZURE_RESOURCE_GROUP)"
 
                 - task: AzureCLI@2
                   displayName: 'Deploy Bicep template'
-                  name: BicepDeploy
                   inputs:
                     azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: 'bash'
-                    scriptLocation: 'inlineScript'
+                    scriptType: bash
+                    scriptLocation: inlineScript
                     inlineScript: |
-                      # Deploy and capture outputs as JSON
-                      OUTPUTS=$(az deployment group create \
-                        --resource-group  $(RESOURCE_GROUP) \
-                        --template-file   infra/main.bicep \
-                        --parameters      infra/parameters.json \
-                        --query           properties.outputs \
-                        --output          json)
+                      az bicep install
 
-                      echo "Deployment outputs:"
+                      OUTPUTS=$(az deployment group create \
+                        --resource-group $(AZURE_RESOURCE_GROUP) \
+                        --template-file  infra/main.bicep \
+                        --parameters     infra/parameters.json \
+                        --query          properties.outputs \
+                        --output         json)
+
                       echo "$OUTPUTS" | python3 -m json.tool
 
-                      # Extract each output and publish as ADO pipeline variable
-                      # so subsequent train/score/deploy pipelines can read them
+                      # Helper to extract a named output value
                       extract() {
-                        echo "$OUTPUTS" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('$1',{}).get('value',''))"
+                        echo "$OUTPUTS" | python3 -c \
+                          "import sys,json; d=json.load(sys.stdin); print(d.get('$1',{}).get('value',''))"
                       }
 
-                      STORAGE=$(extract storageAccountName)
                       AML_WS=$(extract amlWorkspaceName)
+                      STORAGE=$(extract storageAccountName)
                       ACR=$(extract acrName)
-                      KV=$(extract keyVaultName)
-                      MI_CLIENT=$(extract managedIdentityClientId)
+                      AKS=$(extract aksClusterName)
 
-                      echo "##vso[task.setvariable variable=STORAGE_ACCOUNT_NAME;isOutput=true]$STORAGE"
-                      echo "##vso[task.setvariable variable=AML_WORKSPACE_NAME;isOutput=true]$AML_WS"
-                      echo "##vso[task.setvariable variable=ACR_NAME;isOutput=true]$ACR"
-                      echo "##vso[task.setvariable variable=KEY_VAULT_NAME;isOutput=true]$KV"
-                      echo "##vso[task.setvariable variable=MANAGED_IDENTITY_CLIENT_ID;isOutput=true]$MI_CLIENT"
-
-                      echo "---"
-                      echo "Storage Account : $STORAGE"
-                      echo "AML Workspace   : $AML_WS"
-                      echo "ACR             : $ACR"
-                      echo "Key Vault       : $KV"
-                      echo "MI Client ID    : $MI_CLIENT"
-
-                - task: AzureCLI@2
-                  displayName: 'Register AML Environment (post-deploy)'
-                  inputs:
-                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: 'bash'
-                    scriptLocation: 'inlineScript'
-                    inlineScript: |
-                      az extension add --name ml --yes --only-show-errors
-                      az ml environment create \
-                        --file            aml/environment.yml \
-                        --workspace-name  $(BicepDeploy.AML_WORKSPACE_NAME) \
-                        --resource-group  $(RESOURCE_GROUP) \
-                        --subscription    $(AZURE_SUBSCRIPTION_ID) \
-                        --only-show-errors || echo "Environment already exists — skipping"
-
-                - task: AzureCLI@2
-                  displayName: 'Upload training data to Blob (training-data container)'
-                  inputs:
-                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-                    scriptType: 'bash'
-                    scriptLocation: 'inlineScript'
-                    inlineScript: |
-                      # Upload the Bank Marketing dataset to the training-data container
-                      # so AML training jobs can access it via the datastore
-                      az storage blob upload \
-                        --account-name  $(BicepDeploy.STORAGE_ACCOUNT_NAME) \
-                        --container-name training-data \
-                        --file           data/bank_marketing_data.csv \
-                        --name           bank_marketing_data.csv \
-                        --auth-mode      login \
-                        --overwrite      true
-                      echo "Dataset uploaded to training-data container"
+                      echo ""
+                      echo "====================================================="
+                      echo "DEPLOYMENT COMPLETE"
+                      echo "Update your mlops-variables variable group with:"
+                      echo ""
+                      echo "  AML_WORKSPACE_NAME   = $AML_WS"
+                      echo "  STORAGE_ACCOUNT_NAME = $STORAGE"
+                      echo "  ACR_NAME             = $ACR"
+                      echo "  AKS_CLUSTER_NAME     = $AKS"
+                      echo "====================================================="

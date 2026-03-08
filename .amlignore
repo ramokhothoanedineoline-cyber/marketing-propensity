@@ -1,0 +1,11 @@
+# Files excluded from Azure ML job code snapshot uploads
+venv/
+.git/
+__pycache__/
+*.pyc
+*.egg-info/
+outputs/
+models/*.pkl
+.env
+.vscode/
+node_modules/

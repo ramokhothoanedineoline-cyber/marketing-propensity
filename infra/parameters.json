@@ -2,14 +2,20 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
-    "environmentName": {
-      "value": "dev"
+    "prefix": {
+      "value": "mktprop"
     },
     "location": {
       "value": "eastus"
     },
-    "projectName": {
-      "value": "mktprop"
+    "storageAccountName": {
+      "value": "CHANGE_ME_storage"
+    },
+    "keyVaultName": {
+      "value": "CHANGE_ME-kv"
+    },
+    "acrName": {
+      "value": "CHANGEMEacr"
     },
     "deployAks": {
       "value": false

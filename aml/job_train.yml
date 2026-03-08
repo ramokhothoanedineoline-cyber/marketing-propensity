@@ -2,14 +2,14 @@ $schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
 type: command
 
 display_name: "Train Marketing Propensity Model"
-description: "Trains a Logistic Regression pipeline on bank marketing data and saves artifacts."
+description: "Logistic Regression pipeline on bank marketing data — produces model.pkl and metrics"
 experiment_name: marketing_propensity_training
 
-# Environment registered in Azure ML (register via: az ml environment create --file aml/environment.yml)
+# Environment registered in AML by the train pipeline before this job runs
 environment: azureml:marketing-propensity-env@latest
 compute:     azureml:cpu-cluster
 
-# Source code directory (relative to this file)
+# Source code directory uploaded to AML compute (relative to this file)
 code: ../src
 
 command: >
@@ -21,7 +21,9 @@ command: >
 inputs:
   training_data:
     type: uri_file
-    path: azureml://datastores/workspaceblobstore/paths/data/bank_marketing_data.csv
+    # Registered as an AML data asset by the train pipeline step
+    # "Upload training data as AML data asset" before this job runs.
+    path: azureml:bank-marketing-data@latest
     mode: ro_mount
 
 outputs:
@@ -36,4 +38,5 @@ resources:
 tags:
   project:    marketing-propensity
   model_type: logistic_regression
+  framework:  scikit-learn
   pipeline:   training

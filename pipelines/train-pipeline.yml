@@ -1,29 +1,28 @@
 # =============================================================================
-# train-pipeline.yml — Azure DevOps: On-Demand Model Training Pipeline
+# train-pipeline.yml — Azure DevOps: Model Training Pipeline
 #
-# Trigger : manual only (no automatic CI trigger)
-# Purpose :
-#   1. Register the Azure ML environment
-#   2. Submit training job to AML compute cluster
-#   3. Stream logs and wait for completion
-#   4. Download model artifacts
-#   5. Register versioned model in AML Model Registry
+# Trigger : manual only
+# What it does:
+#   1. Upload bank_marketing_data.csv to AML as a versioned data asset
+#   2. Register the conda environment in AML (idempotent)
+#   3. Submit training job to AML compute cluster (cpu-cluster)
+#   4. Stream job logs and wait for completion
+#   5. Download model artefacts from the completed job
+#   6. Register the trained model in AML Model Registry with version tags
 #
-# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
-#   AZURE_SERVICE_CONNECTION   Service connection to your Azure subscription
+# PREREQUISITES — Variable Group "mlops-variables":
+#   AZURE_SERVICE_CONNECTION
 #   AZURE_SUBSCRIPTION_ID
 #   AZURE_RESOURCE_GROUP
-#   AZURE_TENANT_ID
-#   AZURE_CLIENT_ID            Service principal app ID
-#   AZURE_CLIENT_SECRET        Service principal secret
-#   AML_WORKSPACE_NAME
+#   AML_WORKSPACE_NAME         (from infra pipeline output)
+#   STORAGE_ACCOUNT_NAME       (from infra pipeline output)
 # =============================================================================
 
 trigger: none
 pr:     none
 
 pool:
-  vmImage: 'ubuntu-latest'
+  vmImage: ubuntu-latest
 
 parameters:
   - name: forceRetrain
@@ -32,7 +31,130 @@ parameters:
     default: false
 
 variables:
-  - group: mlops-secrets
+  - group: mlops-variables
+
+stages:
+  - stage: Train
+    displayName: 'Train Model on Azure ML'
+    jobs:
+      - job: TrainModel
+        displayName: 'Register Data → Submit Job → Register Model'
+        timeoutInMinutes: 120
+        steps:
+
+          - task: AzureCLI@2
+            displayName: 'Install Azure ML CLI extension'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Register training data as AML data asset'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # az ml data create uploads the local CSV to the AML default
+                # datastore and registers it as a versioned data asset.
+                # The job YAML references it as azureml:bank-marketing-data@latest
+                az ml data create \
+                  --name bank-marketing-data \
+                  --type uri_file \
+                  --path data/bank_marketing_data.csv \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Data asset already at latest version."
+
+          - task: AzureCLI@2
+            displayName: 'Register AML environment (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml environment create \
+                  --file aml/environment.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || true
+
+          - task: AzureCLI@2
+            displayName: 'Submit training job and stream logs'
+            name: TrainingJob
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                JOB_NAME=$(az ml job create \
+                  --file            aml/job_train.yml \
+                  --workspace-name  $(AML_WORKSPACE_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           name -o tsv)
+
+                echo "Submitted job: $JOB_NAME"
+                echo "##vso[task.setvariable variable=JOB_NAME;isOutput=true]$JOB_NAME"
+
+                # --stream blocks until the job reaches a terminal state
+                az ml job stream \
+                  --name           $JOB_NAME \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+
+          - task: AzureCLI@2
+            displayName: 'Download model artefacts'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml job download \
+                  --name           $(TrainingJob.JOB_NAME) \
+                  --output-name    model_output \
+                  --download-path  ./downloaded \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+
+                mkdir -p models
+                find downloaded/ -type f | xargs -I{} cp {} models/
+                ls -lh models/
+
+          - task: AzureCLI@2
+            displayName: 'Register model in AML Model Registry'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                TRAINING_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+                PKL_PATH=$(find models/ -name "model.pkl" -type f | head -1)
+
+                az ml model create \
+                  --name    marketing-propensity-model \
+                  --path    "$PKL_PATH" \
+                  --type    custom_model \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --tags \
+                      model_type=logistic_regression \
+                      framework=scikit-learn \
+                      training_date="$TRAINING_DATE" \
+                      pipeline_build=$(Build.BuildId) \
+                      branch=$(Build.SourceBranchName)
+
+                echo "Model registered successfully"
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish model artefacts'
+            condition: succeededOrFailed()
+            inputs:
+              targetPath:      'models'
+              artifact:        'model-artefacts'
+              publishLocation: pipeline
 
 stages:
   - stage: Train

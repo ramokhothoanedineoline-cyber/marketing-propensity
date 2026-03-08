@@ -1,18 +1,18 @@
 # =============================================================================
 # deploy-pipeline.yml — Azure DevOps: Docker Build + AKS Deployment Pipeline
 #
-# Trigger : manual, or triggered after a successful training pipeline run
-# Purpose :
+# Trigger : manual
+# What it does:
 #   1. Build the Docker image for real-time inference (FastAPI)
 #   2. Push image to Azure Container Registry
 #   3. Deploy the new image to AKS (rolling update)
 #
-# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
+# PREREQUISITES — Variable Group "mlops-variables":
 #   AZURE_SERVICE_CONNECTION
-#   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP
-#   ACR_NAME              Azure Container Registry name (without .azurecr.io)
-#   AKS_CLUSTER_NAME      AKS cluster name
-#   MODEL_VERSION         Version tag to embed in deployment (e.g. "3")
+#   AZURE_RESOURCE_GROUP
+#   ACR_NAME              Azure Container Registry name (from infra output)
+#   AKS_CLUSTER_NAME      AKS cluster name (from infra output, deployAks=true)
+#   MODEL_VERSION         Version tag to embed in deployment (e.g. "1")
 # =============================================================================
 
 trigger: none
@@ -37,7 +37,7 @@ parameters:
       - prod
 
 variables:
-  - group: mlops-secrets
+  - group: mlops-variables
   - name: IMAGE_TAG
     value: ${{ parameters.imageTag }}
   - name: IMAGE_REPO
