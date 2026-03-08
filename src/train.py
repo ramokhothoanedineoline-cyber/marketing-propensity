@@ -230,9 +230,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Train a Logistic Regression marketing propensity model."
     )
-    parser.add_argument("--data_path",    type=str, default="data/bank_marketing_data.csv")
-    parser.add_argument("--output_dir",   type=str, default="models")
-    parser.add_argument("--test_size",    type=float, default=0.2)
+    parser.add_argument("--data_path", type=str, default="data/bank_marketing_data.csv")
+    parser.add_argument("--output_dir", type=str, default="models")
+    parser.add_argument("--test_size", type=float, default=0.2)
     parser.add_argument("--random_state", type=int, default=42)
     parser.add_argument("--force", action="store_true", default=False,
                         help="Overwrite existing model.pkl")

@@ -29,7 +29,7 @@ from azureml.core.authentication import ServicePrincipalAuthentication
 
 def get_workspace(args) -> Workspace:
     """Connect to Azure ML Workspace using service principal or CLI auth."""
-    sp_id  = args.service_principal_id or os.environ.get("AZURE_CLIENT_ID")
+    sp_id = args.service_principal_id or os.environ.get("AZURE_CLIENT_ID")
     sp_pwd = args.service_principal_password or os.environ.get("AZURE_CLIENT_SECRET")
     tenant = args.tenant_id or os.environ.get("AZURE_TENANT_ID")
 
@@ -71,17 +71,17 @@ def register_model(args) -> Model:
 
     tags = {
         # Performance
-        "roc_auc":         str(round(metrics.get("roc_auc", 0.0), 4)),
-        "row_count":       str(metrics.get("row_count", "")),
-        "positive_rate":   str(round(metrics.get("positive_rate", 0.0), 4)),
+        "roc_auc": str(round(metrics.get("roc_auc", 0.0), 4)),
+        "row_count": str(metrics.get("row_count", "")),
+        "positive_rate": str(round(metrics.get("positive_rate", 0.0), 4)),
         # Model identity
-        "model_type":      "LogisticRegression",
-        "framework":       "scikit-learn==1.3.0",
+        "model_type": "LogisticRegression",
+        "framework": "scikit-learn==1.3.0",
         # Required version tracking tags (per MLOps requirements)
-        "version":         args.version,
-        "training_date":   datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "version": args.version,
+        "training_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "dataset_version": args.dataset_version,
-        "dataset":         "bank_marketing",
+        "dataset": "bank_marketing",
     }
     if args.tags:
         for item in args.tags:
@@ -114,14 +114,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Register a trained scikit-learn model with Azure ML Model Registry."
     )
-    parser.add_argument("--model_path",   default="models/model.pkl")
-    parser.add_argument("--model_name",   default="marketing-propensity-model")
-    parser.add_argument("--workspace_name",  required=True)
-    parser.add_argument("--resource_group",  required=True)
+    parser.add_argument("--model_path", default="models/model.pkl")
+    parser.add_argument("--model_name", default="marketing-propensity-model")
+    parser.add_argument("--workspace_name", required=True)
+    parser.add_argument("--resource_group", required=True)
     parser.add_argument("--subscription_id", required=True)
-    parser.add_argument("--tenant_id",                    default=None)
-    parser.add_argument("--service_principal_id",         default=None)
-    parser.add_argument("--service_principal_password",   default=None)
+    parser.add_argument("--tenant_id", default=None)
+    parser.add_argument("--service_principal_id", default=None)
+    parser.add_argument("--service_principal_password", default=None)
     parser.add_argument(
         "--version",
         default="1.0",

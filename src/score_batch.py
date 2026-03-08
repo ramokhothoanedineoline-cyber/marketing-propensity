@@ -73,8 +73,8 @@ def load_data(data_path: str) -> pd.DataFrame:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Batch score the propensity model.")
-    parser.add_argument("--data_path",   default="data/bank_marketing_data.csv")
-    parser.add_argument("--model_path",  default="models/model.pkl")
+    parser.add_argument("--data_path", default="data/bank_marketing_data.csv")
+    parser.add_argument("--model_path", default="models/model.pkl")
     parser.add_argument("--output_path", default="outputs/predictions.csv")
     args = parser.parse_args()
 
