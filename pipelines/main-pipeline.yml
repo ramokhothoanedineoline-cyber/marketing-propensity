@@ -7,7 +7,8 @@
 #   3. InfraCheck    — Bicep compile + what-if preview (no deployment)
 #   4. InfraDeploy   — idempotent Bicep deploy (main branch only)
 #   5. DockerPush    — login to ACR and push the built image (main branch only)
-#   6. AMLJob        — submit Azure ML training job (main branch only)
+#   6. AMLJob        — train model + register in AML Model Registry (main branch only)
+#   7. BatchScoring  — batch inference on mktprop-devcompute → predictions to blob (main branch only)
 #
 # Uses the SelfHosted agent pool (self-hosted agent on your machine).
 # Microsoft-hosted agents require a paid parallelism plan — use SelfHosted instead.
@@ -251,7 +252,7 @@ stages:
 # Registers the AML environment, then submits the training job and streams logs.
 # =============================================================================
   - stage: AMLJob
-    displayName: 'Submit Azure ML Job'
+    displayName: 'Train Model + Register (AML)'
     dependsOn: DockerPush
     condition: >
       and(
@@ -327,4 +328,146 @@ stages:
                   echo "ERROR: AML job did not complete successfully (status: $STATUS)"
                   exit 1
                 fi
-                echo "AML job completed successfully."
+                echo "AML training job completed successfully."
+
+          - task: AzureCLI@2
+            displayName: 'Register trained model in AML registry'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Registering model from job: $(AMLJobStep.JOB_NAME) ==="
+                az ml model create \
+                  --name           marketing-propensity-model \
+                  --path           "azureml://jobs/$(AMLJobStep.JOB_NAME)/outputs/model_output" \
+                  --type           custom_model \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --tags \
+                      training_job="$(AMLJobStep.JOB_NAME)" \
+                      build_id="$(Build.BuildId)" \
+                      pipeline=main \
+                  --only-show-errors
+
+                MODEL_VERSION=$(az ml model list \
+                  --name           marketing-propensity-model \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          "[0].version" -o tsv)
+                echo "Model 'marketing-propensity-model' registered (version: $MODEL_VERSION)."
+
+# =============================================================================
+# Stage 7: Batch Scoring  (main branch only)
+# Submit the AML batch scoring command job (aml/batch_scoring.yml).
+# Reads the latest registered model and batch input from blob storage.
+# Writes prediction CSV back to the batch-predictions blob container.
+# =============================================================================
+  - stage: BatchScoring
+    displayName: 'Batch Scoring (AML)'
+    dependsOn: AMLJob
+    condition: >
+      and(
+        succeeded('AMLJob'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: RunBatchScore
+        displayName: 'Submit batch scoring job → predictions to blob'
+        timeoutInMinutes: 120
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Install Azure ML CLI extension'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Set AML workspace defaults'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az configure \
+                  --defaults group=$(AZURE_RESOURCE_GROUP) \
+                             workspace=$(AML_WORKSPACE_NAME)
+
+          - task: AzureCLI@2
+            displayName: 'Ensure batch input data exists in blob storage'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # Upload training CSV as a sample batch input if the blob is absent
+                BLOB_EXISTS=$(az storage blob exists \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-input \
+                  --name           batch_input.csv \
+                  --auth-mode      login \
+                  --query          exists -o tsv)
+
+                if [ "$BLOB_EXISTS" = "false" ]; then
+                  echo "batch_input.csv not found — uploading data/bank_marketing_data.csv as sample input"
+                  az storage blob upload \
+                    --account-name   $(STORAGE_ACCOUNT_NAME) \
+                    --container-name batch-input \
+                    --name           batch_input.csv \
+                    --file           data/bank_marketing_data.csv \
+                    --auth-mode      login
+                else
+                  echo "batch_input.csv already present in batch-input container."
+                fi
+
+          - task: AzureCLI@2
+            displayName: 'Submit AML batch scoring job'
+            name: BatchScoringStep
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                SCORE_JOB=$(az ml job create \
+                  --file            aml/batch_scoring.yml \
+                  --workspace-name  $(AML_WORKSPACE_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           name \
+                  --output          tsv)
+
+                echo "Submitted batch scoring job: $SCORE_JOB"
+                echo "##vso[task.setvariable variable=SCORE_JOB_NAME;isOutput=true]$SCORE_JOB"
+
+                echo "=== Streaming batch scoring logs (compute: mktprop-devcompute) ==="
+                az ml job stream \
+                  --name           $SCORE_JOB \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+
+                STATUS=$(az ml job show \
+                  --name           $SCORE_JOB \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          status \
+                  --output         tsv)
+
+                echo "Batch scoring job status: $STATUS"
+                if [ "$STATUS" != "Completed" ]; then
+                  echo "ERROR: Batch scoring job failed (status: $STATUS)"
+                  exit 1
+                fi
+
+                echo "Batch scoring complete."
+                echo "Predictions written to batch-predictions container in $(STORAGE_ACCOUNT_NAME)."
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish batch scoring job reference'
+            condition: succeededOrFailed()
+            inputs:
+              targetPath:      aml/batch_scoring.yml
+              artifact:        batch-scoring-job-spec
+              publishLocation: pipeline

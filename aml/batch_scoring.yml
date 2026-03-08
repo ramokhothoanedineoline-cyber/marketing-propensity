@@ -1,0 +1,57 @@
+$schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
+type: command
+
+display_name: "Batch Score Marketing Propensity Model"
+description: >
+  Load the latest registered model from the AML Model Registry, run inference
+  over the batch input CSV from Blob Storage, and write prediction output back
+  to the batch-predictions Blob Storage container.
+experiment_name: marketing_propensity_batch_scoring
+
+# Registered AML environment (must be created by the Train stage before this runs)
+environment: azureml:marketing-propensity-env@latest
+
+# Compute cluster — scale-to-zero, Standard_DS3_v2, 0–4 nodes
+compute: azureml:mktprop-devcompute
+
+# Upload src/ directory to compute — score_batch.py is at its root
+code: ../src
+
+# score_batch.py expects:
+#   --data_path   path to the input CSV
+#   --model_path  path to model.pkl  (file, not directory)
+#   --output_path path for the output predictions CSV
+command: >
+  python score_batch.py
+  --data_path   ${{inputs.batch_input}}
+  --model_path  ${{inputs.model_path}}/model.pkl
+  --output_path ${{outputs.predictions}}/predictions.csv
+
+inputs:
+  # Batch input CSV uploaded to blob storage before the pipeline runs
+  batch_input:
+    type: uri_file
+    path: azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
+    mode: ro_mount
+
+  # Latest registered model artifact — the artifact root contains model.pkl
+  model_path:
+    type: custom_model
+    path: azureml:marketing-propensity-model@latest
+    mode: ro_mount
+
+outputs:
+  # Predictions written back to the batch-predictions blob container
+  predictions:
+    type: uri_folder
+    path: azureml://datastores/workspaceblobstore/paths/batch-predictions/
+    mode: rw_mount
+
+resources:
+  instance_count: 1
+
+tags:
+  project:    marketing-propensity
+  model_type: logistic_regression
+  framework:  scikit-learn
+  pipeline:   batch-scoring
