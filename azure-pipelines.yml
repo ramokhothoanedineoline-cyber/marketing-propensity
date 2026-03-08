@@ -1,19 +1,22 @@
 # =============================================================================
 # azure-pipelines.yml — Continuous Integration Pipeline
 #
-# Runs on every push to main (and on PRs targeting main).
+# Runs on every push to any branch (and on PRs targeting main).
 # Validates code quality and runs smoke tests for train + score scripts.
 #
-# Separate on-demand / scheduled pipelines (register these in Azure DevOps):
-#   pipelines/train-pipeline.yml       — model retraining (manual)
-#   pipelines/batch-score-pipeline.yml — batch scoring   (scheduled / manual)
-#   pipelines/deploy-pipeline.yml      — Docker build + AKS deploy (manual)
+# Registered pipelines in Azure DevOps (auto-triggered or manual):
+#   2-Infra              pipelines/infra-pipeline.yml       — auto on infra/ changes to main
+#   3-Train              pipelines/train-pipeline.yml       — model retraining (manual)
+#   5-BatchScore         pipelines/batch-score-pipeline.yml — batch scoring (scheduled/manual)
+#   4-Deploy             pipelines/deploy-pipeline.yml      — Docker build + AKS deploy (manual)
 # =============================================================================
 
 trigger:
   branches:
     include:
       - main
+      - feature/*
+      - bugfix/*
 
 pr:
   branches:
@@ -42,7 +45,7 @@ stages:
             displayName: 'Install dependencies'
 
           - script: |
-              flake8 src/ --max-line-length=120 --ignore=E501,W503
+              flake8 src/ --max-line-length=120 --ignore=E501,W503,E221,E241
             displayName: 'Lint (flake8)'
             continueOnError: true
 

@@ -14,7 +14,6 @@ Authentication uses DefaultAzureCredential, which supports:
 No connection strings or storage keys are ever hard-coded.
 """
 
-import os
 from pathlib import Path
 from typing import List
 
