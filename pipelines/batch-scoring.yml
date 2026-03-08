@@ -29,7 +29,7 @@ schedules:
     always: false
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 variables:
   - group: mlops-variables
@@ -41,11 +41,6 @@ stages:
       - job: Score
         displayName: 'Download Model → Score → Upload Predictions'
         steps:
-
-          - task: UsePythonVersion@0
-            displayName: 'Use Python 3.10'
-            inputs:
-              versionSpec: '3.10'
 
           - script: |
               pip install --upgrade pip

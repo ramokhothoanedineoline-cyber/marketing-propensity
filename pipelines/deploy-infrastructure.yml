@@ -30,7 +30,7 @@ pr:
     include: [main]
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 variables:
   - group: mlops-variables

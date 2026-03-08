@@ -24,7 +24,7 @@ pr:
       - main
 
 pool:
-  vmImage: 'ubuntu-latest'
+  name: SelfHosted
 
 stages:
   - stage: CI
@@ -33,11 +33,6 @@ stages:
       - job: Validate
         displayName: 'Lint and Smoke Tests'
         steps:
-          - task: UsePythonVersion@0
-            inputs:
-              versionSpec: '3.10'
-            displayName: 'Use Python 3.10'
-
           - script: |
               pip install --upgrade pip
               pip install -r requirements.txt
