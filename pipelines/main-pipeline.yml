@@ -3,12 +3,14 @@
 #
 # Stages (in order):
 #   1. Validate      — lint, unit tests, project-structure check
-#   2. InfraCheck    — Bicep compile + what-if preview (no deployment)
-#   3. DockerBuild   — build and push ML image to ACR
+#   2. DockerBuild   — build and tag Docker image (no push yet)
+#   3. InfraCheck    — Bicep compile + what-if preview (no deployment)
 #   4. InfraDeploy   — idempotent Bicep deploy (main branch only)
-#   5. AMLJob        — submit Azure ML training job (main branch only)
+#   5. DockerPush    — login to ACR and push the built image (main branch only)
+#   6. AMLJob        — submit Azure ML training job (main branch only)
 #
-# Uses Microsoft-hosted agents (ubuntu-latest) — no self-hosted pool required.
+# Uses Microsoft-hosted agents (vmImage: ubuntu-latest).
+# No self-hosted agent pool required.
 #
 # All Azure resources already exist in ml-project-rg.
 # The Bicep deployment (Stage 4) is incremental — existing resources are
@@ -113,45 +115,31 @@ stages:
             displayName: 'Verify project structure'
 
 # =============================================================================
-# Stage 2: Docker Build and Push
-# Build the ML container image and push it to ACR.
-# Must succeed before infrastructure is validated — the AML workspace
-# references the ACR, so the image should exist before infra runs.
+# Stage 2: Docker Build
+# Build and tag the ML container image locally.
+# The image is NOT pushed yet — pushing happens after infrastructure is
+# confirmed healthy (Stage 5), so ACR is never polluted by a broken infra state.
 # =============================================================================
   - stage: DockerBuild
-    displayName: 'Docker Build and Push'
+    displayName: 'Docker Build'
     dependsOn: Validate
     jobs:
       - job: Build
-        displayName: 'Build and push $(IMAGE_NAME):$(IMAGE_TAG)'
+        displayName: 'Build $(IMAGE_NAME):$(IMAGE_TAG)'
         steps:
-          - task: AzureCLI@2
-            displayName: 'Build and push image to ACR'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Logging in to ACR ==="
-                az acr login --name mktpropdevfq7lv6acr
-
-                echo "=== Building $(FULL_IMAGE) ==="
-                docker build \
-                  --tag $(FULL_IMAGE) \
-                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                  .
-
-                echo "=== Pushing image ==="
-                docker push $(FULL_IMAGE)
-                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
-
-                echo "Image available at: $(FULL_IMAGE)"
+          - script: |
+              echo "=== Building $(FULL_IMAGE) ==="
+              docker build \
+                --tag $(FULL_IMAGE) \
+                --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                .
+              echo "Build complete: $(FULL_IMAGE)"
+            displayName: 'Build Docker image'
 
 # =============================================================================
 # Stage 3: Infrastructure Validation
-# Compile Bicep and run a what-if preview.
-# Runs after DockerBuild so the image exists in ACR before infra is checked.
-# No real changes are applied — safe to run on every PR.
+# Compile Bicep and run a what-if preview against the existing resource group.
+# No real changes are applied — safe to run on every push and every PR.
 # =============================================================================
   - stage: InfraCheck
     displayName: 'Infrastructure Validation'
@@ -225,15 +213,55 @@ stages:
                 echo "Infrastructure deployment complete."
 
 # =============================================================================
-# Stage 5: Azure ML Job Submission  (main branch only)
+# Stage 5: Docker Push  (main branch only)
+# Login to ACR and push the image that was built in Stage 2.
+# Runs after infrastructure is deployed so ACR and its RBAC assignments exist.
+# =============================================================================
+  - stage: DockerPush
+    displayName: 'Push Docker Image to ACR'
+    dependsOn: InfraDeploy
+    condition: >
+      and(
+        succeeded('InfraDeploy'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: Push
+        displayName: 'Push $(IMAGE_NAME):$(IMAGE_TAG) to ACR'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Login to ACR and push image'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Authenticating to ACR ==="
+                az acr login --name mktpropdevfq7lv6acr
+
+                echo "=== Rebuilding image (agents are stateless — must rebuild) ==="
+                docker build \
+                  --tag $(FULL_IMAGE) \
+                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                  .
+
+                echo "=== Pushing $(FULL_IMAGE) ==="
+                docker push $(FULL_IMAGE)
+                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
+
+                echo "Image pushed: $(FULL_IMAGE)"
+
+# =============================================================================
+# Stage 6: Azure ML Job Submission  (main branch only)
 # Registers the AML environment, then submits the training job and streams logs.
 # =============================================================================
   - stage: AMLJob
     displayName: 'Submit Azure ML Job'
-    dependsOn: InfraDeploy
+    dependsOn: DockerPush
     condition: >
       and(
-        succeeded(),
+        succeeded('DockerPush'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
