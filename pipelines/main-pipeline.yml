@@ -1,0 +1,309 @@
+# =============================================================================
+# pipelines/main-pipeline.yml — Consolidated MLOps Pipeline
+#
+# Stages (in order):
+#   1. Validate      — lint, unit tests, project-structure check
+#   2. InfraCheck    — Bicep compile + what-if preview (no deployment)
+#   3. DockerBuild   — build and push ML image to ACR
+#   4. InfraDeploy   — idempotent Bicep deploy (main branch only)
+#   5. AMLJob        — submit Azure ML training job (main branch only)
+#
+# Uses Microsoft-hosted agents (ubuntu-latest) — no self-hosted pool required.
+#
+# All Azure resources already exist in ml-project-rg.
+# The Bicep deployment (Stage 4) is incremental — existing resources are
+# reused and never recreated unnecessarily.
+#
+# PREREQUISITES — Variable Group "mlops-variables" must contain:
+#   AZURE_SERVICE_CONNECTION   ADO service connection name
+#   AZURE_RESOURCE_GROUP       ml-project-rg
+#   AZURE_LOCATION             eastus
+#   AML_WORKSPACE_NAME         mktprop-dev-mlw
+#   STORAGE_ACCOUNT_NAME       mktpropdevfq7lv6
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+      - feature/*
+      - bugfix/*
+  paths:
+    exclude:
+      - '**.md'
+      - 'docs/**'
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: mlops-variables
+  - name: ACR_LOGIN_SERVER
+    value: mktpropdevfq7lv6acr.azurecr.io
+  - name: IMAGE_NAME
+    value: mktprop-ml
+  - name: IMAGE_TAG
+    value: $(Build.BuildId)
+  - name: FULL_IMAGE
+    value: $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)
+
+# =============================================================================
+# Stage 1: Code Validation
+# Install dependencies, run linting, smoke-test scripts, verify structure.
+# Runs on every push and every PR.
+# =============================================================================
+stages:
+  - stage: Validate
+    displayName: 'Code Validation'
+    jobs:
+      - job: Lint
+        displayName: 'Lint, tests, and structure check'
+        steps:
+          - task: UsePythonVersion@0
+            displayName: 'Use Python 3.10'
+            inputs:
+              versionSpec: '3.10'
+              addToPath: true
+
+          - script: |
+              pip install --upgrade pip
+              pip install -r requirements.txt
+              pip install flake8
+            displayName: 'Install dependencies'
+
+          - script: |
+              flake8 src/ --max-line-length=120 --ignore=E501,W503
+            displayName: 'Lint (flake8)'
+            continueOnError: true
+
+          - script: |
+              if [ -d tests/ ]; then
+                pip install pytest
+                pytest tests/ -v --tb=short
+              else
+                echo "No tests/ directory found — skipping unit tests."
+              fi
+            displayName: 'Unit tests'
+
+          - script: |
+              echo "Verifying required project files..."
+              MISSING=0
+              for f in \
+                src/train.py \
+                src/score_batch.py \
+                requirements.txt \
+                Dockerfile \
+                aml/job_train.yml \
+                aml/environment.yml \
+                infra/main.bicep \
+                infra/parameters.json; do
+                if [ -f "$f" ]; then
+                  echo "  OK: $f"
+                else
+                  echo "  MISSING: $f"
+                  MISSING=1
+                fi
+              done
+              exit $MISSING
+            displayName: 'Verify project structure'
+
+# =============================================================================
+# Stage 2: Infrastructure Validation
+# Compile Bicep and run a what-if preview.
+# No real changes are applied — safe to run on every PR.
+# =============================================================================
+  - stage: InfraCheck
+    displayName: 'Infrastructure Validation'
+    dependsOn: Validate
+    jobs:
+      - job: BicepValidate
+        displayName: 'Bicep compile and what-if'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Compile Bicep templates'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az bicep install
+                echo "=== Compiling infra/main.bicep ==="
+                az bicep build --file infra/main.bicep
+                echo "Bicep compilation passed."
+
+          - task: AzureCLI@2
+            displayName: 'What-if preview (no deployment)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Running what-if against $(AZURE_RESOURCE_GROUP) ==="
+                az deployment group what-if \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --template-file  infra/main.bicep \
+                  --parameters     infra/parameters.json \
+                  --result-format  FullResourcePayloads
+
+# =============================================================================
+# Stage 3: Docker Build and Push
+# Build the ML container image and push it to ACR.
+# Runs in parallel with InfraCheck (both depend only on Validate).
+# =============================================================================
+  - stage: DockerBuild
+    displayName: 'Docker Build and Push'
+    dependsOn: Validate
+    jobs:
+      - job: Build
+        displayName: 'Build and push $(IMAGE_NAME):$(IMAGE_TAG)'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Build and push image to ACR'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Logging in to ACR ==="
+                az acr login --name mktpropdevfq7lv6acr
+
+                echo "=== Building $(FULL_IMAGE) ==="
+                docker build \
+                  --tag $(FULL_IMAGE) \
+                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                  .
+
+                echo "=== Pushing image ==="
+                docker push $(FULL_IMAGE)
+                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
+
+                echo "Image available at: $(FULL_IMAGE)"
+
+# =============================================================================
+# Stage 4: Infrastructure Deployment  (main branch only)
+# Incremental Bicep deployment — only changed resources are updated.
+# Existing resources (storage, ACR, KV, App Insights, etc.) are not touched.
+# =============================================================================
+  - stage: InfraDeploy
+    displayName: 'Infrastructure Deployment'
+    dependsOn:
+      - InfraCheck
+      - DockerBuild
+    condition: >
+      and(
+        succeeded('InfraCheck'),
+        succeeded('DockerBuild'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: Deploy
+        displayName: 'Deploy Bicep (incremental / idempotent)'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Deploy infrastructure with Bicep'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az bicep install
+
+                echo "=== Deploying infra/main.bicep to $(AZURE_RESOURCE_GROUP) ==="
+                az deployment group create \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --template-file  infra/main.bicep \
+                  --parameters     infra/parameters.json \
+                  --mode           Incremental \
+                  --query          properties.provisioningState \
+                  --output         tsv
+
+                echo "Infrastructure deployment complete."
+
+# =============================================================================
+# Stage 5: Azure ML Job Submission  (main branch only)
+# Registers the AML environment, then submits the training job and streams logs.
+# =============================================================================
+  - stage: AMLJob
+    displayName: 'Submit Azure ML Job'
+    dependsOn: InfraDeploy
+    condition: >
+      and(
+        succeeded(),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: SubmitJob
+        displayName: 'Submit training job to mktprop-devcompute'
+        timeoutInMinutes: 120
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Install Azure ML CLI extension'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Register AML environment (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az configure \
+                  --defaults group=$(AZURE_RESOURCE_GROUP) \
+                             workspace=$(AML_WORKSPACE_NAME)
+
+                az ml environment create \
+                  --file           aml/environment.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Environment already at latest version."
+
+          - task: AzureCLI@2
+            displayName: 'Submit Azure ML training job'
+            name: AMLJobStep
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                JOB_NAME=$(az ml job create \
+                  --file            aml/job_train.yml \
+                  --workspace-name  $(AML_WORKSPACE_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           name \
+                  --output          tsv)
+
+                echo "Submitted AML job: $JOB_NAME"
+                echo "##vso[task.setvariable variable=JOB_NAME;isOutput=true]$JOB_NAME"
+
+                echo "=== Streaming job logs (compute: mktprop-devcompute) ==="
+                az ml job stream \
+                  --name           $JOB_NAME \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+
+                # Fail the pipeline step if the job did not complete successfully
+                STATUS=$(az ml job show \
+                  --name           $JOB_NAME \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          status \
+                  --output         tsv)
+
+                echo "Final job status: $STATUS"
+                if [ "$STATUS" != "Completed" ]; then
+                  echo "ERROR: AML job did not complete successfully (status: $STATUS)"
+                  exit 1
+                fi
+                echo "AML job completed successfully."

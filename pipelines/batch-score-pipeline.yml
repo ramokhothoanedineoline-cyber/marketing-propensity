@@ -104,7 +104,7 @@ stages:
           - script: |
               MODEL_FILE=$(find models/ -name "model.pkl" -type f | head -1)
               mkdir -p predictions
-              python src/score/score_batch.py \
+              python src/score_batch.py \
                 --data_path   batch_input/batch_input.csv \
                 --model_path  "$MODEL_FILE" \
                 --output_path predictions/predictions.csv

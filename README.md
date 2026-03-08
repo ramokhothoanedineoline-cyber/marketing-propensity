@@ -9,10 +9,11 @@ Infrastructure is provisioned with Bicep; model training and batch scoring are o
 
 ```
 Azure DevOps
-├── CI Pipeline          (azure-pipelines.yml)          — lint + smoke tests on every push
-├── Infra Pipeline       (pipelines/deploy-infrastructure.yml) — Bicep what-if + deploy
-├── Train Pipeline       (pipelines/train-model.yml)    — register data → AML job → register model
-└── Batch Score Pipeline (pipelines/batch-scoring.yml)  — download model → score → upload results
+├── CI Pipeline          (azure-pipelines.yml)            — lint + smoke tests on every push
+├── Main Pipeline        (pipelines/main-pipeline.yml)    — validate → infra → Docker → AML job
+├── Infra Pipeline       (pipelines/infra-pipeline.yml)   — Bicep what-if + deploy
+├── Train Pipeline       (pipelines/train-pipeline.yml)   — register data → AML job → register model
+└── Batch Score Pipeline (pipelines/batch-score-pipeline.yml) — download model → score → upload results
 
 Azure Resources (ml-project-rg)
 ├── Azure ML Workspace       mktprop-dev-mlw          ← created by infra pipeline
@@ -42,9 +43,10 @@ infra/
   parameters.json         Default parameter values
 
 pipelines/
-  deploy-infrastructure.yml   Bicep validate + deploy
-  train-model.yml             Register data → train → register model
-  batch-scoring.yml           Download model → score CSV → upload predictions
+  main-pipeline.yml           Consolidated: validate → infra → Docker → AML job
+  infra-pipeline.yml          Bicep validate + deploy
+  train-pipeline.yml          Register data → train → register model
+  batch-score-pipeline.yml    Download model → score CSV → upload predictions
 
 src/
   train.py                Standalone training script (Logistic Regression)
@@ -221,12 +223,15 @@ Click **Allow access to all pipelines**, then **Save**.
 
 In Azure DevOps → Pipelines → **New pipeline** for each YAML file:
 
-| Pipeline name        | YAML path                              | Trigger         |
-|----------------------|----------------------------------------|-----------------|
-| `CI`                 | `azure-pipelines.yml`                  | auto (push)     |
-| `1-Infra`            | `pipelines/deploy-infrastructure.yml`  | auto (infra/*) + manual |
-| `2-Train`            | `pipelines/train-model.yml`            | manual          |
-| `3-BatchScore`       | `pipelines/batch-scoring.yml`          | manual + weekly |
+| Pipeline name        | YAML path                                  | Trigger                  |
+|----------------------|--------------------------------------------|---------------------------|
+| `CI`                 | `azure-pipelines.yml`                      | auto (push)               |
+| `Main`               | `pipelines/main-pipeline.yml`              | auto (push to main/feature) |
+| `Infra`              | `pipelines/infra-pipeline.yml`             | auto (infra/* on main) + manual |
+| `Train`              | `pipelines/train-pipeline.yml`             | manual                    |
+| `BatchScore`         | `pipelines/batch-score-pipeline.yml`       | manual + weekly           |
+
+> **Agent pool:** `Main` uses `vmImage: ubuntu-latest` (Microsoft-hosted). No self-hosted agent setup required for that pipeline.
 
 ---
 
