@@ -1,0 +1,39 @@
+$schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
+type: command
+
+display_name: "Train Marketing Propensity Model"
+description: "Trains a Logistic Regression pipeline on bank marketing data and saves artifacts."
+experiment_name: marketing_propensity_training
+
+# Environment registered in Azure ML (register via: az ml environment create --file aml/environment.yml)
+environment: azureml:marketing-propensity-env@latest
+compute:     azureml:cpu-cluster
+
+# Source code directory (relative to this file)
+code: ../src
+
+command: >
+  python train/train.py
+  --data_path   ${{inputs.training_data}}
+  --output_dir  ${{outputs.model_output}}
+  --force
+
+inputs:
+  training_data:
+    type: uri_file
+    path: azureml://datastores/workspaceblobstore/paths/data/bank_marketing_data.csv
+    mode: ro_mount
+
+outputs:
+  model_output:
+    type: uri_folder
+    path: azureml://datastores/workspaceblobstore/paths/models/
+    mode: rw_mount
+
+resources:
+  instance_count: 1
+
+tags:
+  project:    marketing-propensity
+  model_type: logistic_regression
+  pipeline:   training

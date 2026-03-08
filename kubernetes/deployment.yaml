@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: marketing-propensity
+  labels:
+    app: marketing-propensity
 spec:
   replicas: 2
   selector:
@@ -14,6 +16,46 @@ spec:
     spec:
       containers:
       - name: marketing-propensity
-        image: mlregistry.azurecr.io/marketing-propensity:latest
+        # IMAGE_TAG and MODEL_VERSION are substituted by deploy-pipeline.yml at deploy time
+        image: $(ACR_NAME).azurecr.io/marketing-propensity:$(IMAGE_TAG)
+        imagePullPolicy: Always
         ports:
         - containerPort: 5000
+        env:
+        - name: MODEL_VERSION
+          value: "$(MODEL_VERSION)"
+        - name: BLOB_ACCOUNT_NAME
+          valueFrom:
+            secretKeyRef:
+              name: azure-storage-secret
+              key: account-name
+              optional: true
+        - name: BLOB_CONTAINER_NAME
+          value: "models"
+        - name: BLOB_MODEL_NAME
+          value: "model.pkl"
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 15
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 5000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+      imagePullSecrets:
+      - name: acr-secret

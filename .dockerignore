@@ -1,0 +1,40 @@
+# Version control
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.venv/
+*.egg-info/
+
+# Data — not baked into image; loaded at runtime from Azure Blob
+data/
+*.csv
+
+# Model binary — downloaded at runtime via BLOB_* env vars or mounted volume
+models/model.pkl
+
+# Local outputs
+outputs/
+
+# Dev / test
+.env
+.env.*
+tests/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Infra / CI — not needed inside container
+infra/
+pipelines/
+kubernetes/
+aml/
+azure-pipelines.yml
+README.md

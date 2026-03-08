@@ -1,0 +1,110 @@
+# =============================================================================
+# deploy-pipeline.yml — Azure DevOps: Docker Build + AKS Deployment Pipeline
+#
+# Trigger : manual, or triggered after a successful training pipeline run
+# Purpose :
+#   1. Build the Docker image for real-time inference (FastAPI)
+#   2. Push image to Azure Container Registry
+#   3. Deploy the new image to AKS (rolling update)
+#
+# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
+#   AZURE_SERVICE_CONNECTION
+#   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP
+#   ACR_NAME              Azure Container Registry name (without .azurecr.io)
+#   AKS_CLUSTER_NAME      AKS cluster name
+#   MODEL_VERSION         Version tag to embed in deployment (e.g. "3")
+# =============================================================================
+
+trigger: none
+pr:     none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+parameters:
+  - name: imageTag
+    displayName: 'Docker image tag (default: pipeline Build ID)'
+    type: string
+    default: '$(Build.BuildId)'
+
+  - name: environment
+    displayName: 'Target environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - staging
+      - prod
+
+variables:
+  - group: mlops-secrets
+  - name: IMAGE_TAG
+    value: ${{ parameters.imageTag }}
+  - name: IMAGE_REPO
+    value: '$(ACR_NAME).azurecr.io/marketing-propensity'
+  - name: FULL_IMAGE
+    value: '$(IMAGE_REPO):$(IMAGE_TAG)'
+
+stages:
+  - stage: Build
+    displayName: 'Build and Push Docker Image'
+    jobs:
+      - job: BuildPush
+        displayName: 'Docker build → ACR push'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Build and push image to ACR'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az acr login --name $(ACR_NAME)
+
+                docker build \
+                  --label "build=$(Build.BuildId)" \
+                  --label "branch=$(Build.SourceBranchName)" \
+                  -t $(FULL_IMAGE) \
+                  -t $(IMAGE_REPO):latest \
+                  .
+
+                docker push $(FULL_IMAGE)
+                docker push $(IMAGE_REPO):latest
+
+                echo "Pushed: $(FULL_IMAGE)"
+
+  - stage: Deploy
+    displayName: 'Deploy to AKS (${{ parameters.environment }})'
+    dependsOn: Build
+    jobs:
+      - deployment: DeployAKS
+        displayName: 'Rolling deploy to ${{ parameters.environment }}'
+        environment: ${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: 'Apply Kubernetes manifests'
+                  inputs:
+                    azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      az aks get-credentials \
+                        --resource-group $(AZURE_RESOURCE_GROUP) \
+                        --name $(AKS_CLUSTER_NAME) \
+                        --overwrite-existing
+
+                      # Substitute IMAGE_TAG and MODEL_VERSION into the manifest
+                      sed \
+                        -e "s|\$(IMAGE_TAG)|$(IMAGE_TAG)|g" \
+                        -e "s|\$(MODEL_VERSION)|$(MODEL_VERSION)|g" \
+                        kubernetes/deployment.yaml | kubectl apply -f -
+
+                      kubectl apply -f kubernetes/service.yaml
+
+                      kubectl rollout status deployment/marketing-propensity \
+                        --timeout=300s
+
+                      echo "Deployment successful: $(FULL_IMAGE)"

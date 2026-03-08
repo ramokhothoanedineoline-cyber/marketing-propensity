@@ -1,0 +1,116 @@
+# =============================================================================
+# batch-score-pipeline.yml — Azure DevOps: Batch Scoring Pipeline
+#
+# Trigger : manual OR scheduled (weekly Monday 06:00 UTC)
+# Purpose :
+#   1. Download the latest registered model from AML Model Registry
+#   2. Run batch predictions on input data
+#   3. Upload predictions CSV to Azure Blob Storage (predictions/ container)
+#
+# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
+#   AZURE_SERVICE_CONNECTION
+#   AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_TENANT_ID
+#   AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#   AML_WORKSPACE_NAME
+#   STORAGE_ACCOUNT_NAME       Azure Storage account for predictions output
+# =============================================================================
+
+trigger: none
+pr:     none
+
+schedules:
+  - cron: '0 6 * * 1'    # Every Monday at 06:00 UTC
+    displayName: 'Weekly Monday Batch Scoring'
+    branches:
+      include:
+        - main
+    always: false          # Skip if no code changes since last run
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: mlops-secrets
+
+stages:
+  - stage: BatchScore
+    displayName: 'Batch Scoring'
+    jobs:
+      - job: Score
+        displayName: 'Download Model, Score, Upload Predictions'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.10'
+            displayName: 'Use Python 3.10'
+
+          - script: |
+              pip install --upgrade pip
+              pip install -r requirements.txt
+            displayName: 'Install dependencies'
+
+          - task: AzureCLI@2
+            displayName: 'Download Latest Registered Model'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                pip install --quiet azureml-core
+                python - <<'EOF'
+                import os
+                from azureml.core import Workspace, Model
+
+                ws = Workspace(
+                    subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
+                    resource_group=os.environ["AZURE_RESOURCE_GROUP"],
+                    workspace_name=os.environ["AML_WORKSPACE_NAME"],
+                )
+                model = Model(ws, name="marketing-propensity-model")
+                model.download(target_dir="models", exist_ok=True)
+                print(f"Downloaded model '{model.name}'  version={model.version}  tags={model.tags}")
+                EOF
+            env:
+              AZURE_CLIENT_ID:     $(AZURE_CLIENT_ID)
+              AZURE_CLIENT_SECRET: $(AZURE_CLIENT_SECRET)
+              AZURE_TENANT_ID:     $(AZURE_TENANT_ID)
+              AZURE_SUBSCRIPTION_ID: $(AZURE_SUBSCRIPTION_ID)
+              AZURE_RESOURCE_GROUP:  $(AZURE_RESOURCE_GROUP)
+              AML_WORKSPACE_NAME:    $(AML_WORKSPACE_NAME)
+
+          - script: |
+              python src/score/score_batch.py \
+                --data_path   data/bank_marketing_data.csv \
+                --model_path  models/model.pkl \
+                --output_path outputs/predictions.csv
+            displayName: 'Run Batch Scoring'
+
+          - script: |
+              python - <<EOF
+              import os
+              from datetime import date
+              from src.utils.blob_utils import upload_file
+
+              blob_name = f"predictions/{date.today().isoformat()}/predictions.csv"
+              upload_file(
+                  account_name=os.environ["STORAGE_ACCOUNT_NAME"],
+                  container_name="predictions",
+                  blob_name=blob_name,
+                  local_path="outputs/predictions.csv",
+              )
+              print(f"Uploaded → predictions/{blob_name}")
+              EOF
+            displayName: 'Upload Predictions to Azure Blob Storage'
+            env:
+              AZURE_CLIENT_ID:     $(AZURE_CLIENT_ID)
+              AZURE_CLIENT_SECRET: $(AZURE_CLIENT_SECRET)
+              AZURE_TENANT_ID:     $(AZURE_TENANT_ID)
+              STORAGE_ACCOUNT_NAME: $(STORAGE_ACCOUNT_NAME)
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Prediction Artifacts'
+            inputs:
+              targetPath:      'outputs'
+              artifact:        'batch-predictions'
+              publishLocation: 'pipeline'
+            condition: succeededOrFailed()

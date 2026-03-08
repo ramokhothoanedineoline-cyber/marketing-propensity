@@ -1,23 +1,69 @@
+# =============================================================================
+# azure-pipelines.yml — Continuous Integration Pipeline
+#
+# Runs on every push to main (and on PRs targeting main).
+# Validates code quality and runs smoke tests for train + score scripts.
+#
+# Separate on-demand / scheduled pipelines (register these in Azure DevOps):
+#   pipelines/train-pipeline.yml       — model retraining (manual)
+#   pipelines/batch-score-pipeline.yml — batch scoring   (scheduled / manual)
+#   pipelines/deploy-pipeline.yml      — Docker build + AKS deploy (manual)
+# =============================================================================
+
 trigger:
-- main
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
 
 pool:
   vmImage: 'ubuntu-latest'
 
-steps:
+stages:
+  - stage: CI
+    displayName: 'Continuous Integration'
+    jobs:
+      - job: Validate
+        displayName: 'Lint and Smoke Tests'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.10'
+            displayName: 'Use Python 3.10'
 
-- task: UsePythonVersion@0
-  inputs:
-    versionSpec: '3.10'
+          - script: |
+              pip install --upgrade pip
+              pip install -r requirements.txt
+              pip install flake8
+            displayName: 'Install dependencies'
 
-- script: |
-    pip install -r requirements.txt
-  displayName: 'Install dependencies'
+          - script: |
+              flake8 src/ --max-line-length=120 --ignore=E501,W503
+            displayName: 'Lint (flake8)'
+            continueOnError: true
 
-- script: |
-    python src/train/train.py
-  displayName: 'Train model'
+          - script: |
+              python src/train/train.py \
+                --data_path data/bank_marketing_data.csv \
+                --output_dir models \
+                --force
+            displayName: 'Smoke test: train'
 
-- script: |
-    python src/score/score_batch.py
-  displayName: 'Run batch scoring'
+          - script: |
+              python src/score/score_batch.py \
+                --data_path   data/bank_marketing_data.csv \
+                --model_path  models/model.pkl \
+                --output_path outputs/predictions.csv
+            displayName: 'Smoke test: batch score'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish CI model artifacts'
+            inputs:
+              targetPath:      'models'
+              artifact:        'ci-model-artifacts'
+              publishLocation: 'pipeline'
+            condition: succeededOrFailed()

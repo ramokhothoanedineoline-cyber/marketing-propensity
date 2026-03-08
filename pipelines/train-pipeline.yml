@@ -1,0 +1,129 @@
+# =============================================================================
+# train-pipeline.yml — Azure DevOps: On-Demand Model Training Pipeline
+#
+# Trigger : manual only (no automatic CI trigger)
+# Purpose :
+#   1. Register the Azure ML environment
+#   2. Submit training job to AML compute cluster
+#   3. Stream logs and wait for completion
+#   4. Download model artifacts
+#   5. Register versioned model in AML Model Registry
+#
+# Prerequisites — Azure DevOps Variable Group: "mlops-secrets"
+#   AZURE_SERVICE_CONNECTION   Service connection to your Azure subscription
+#   AZURE_SUBSCRIPTION_ID
+#   AZURE_RESOURCE_GROUP
+#   AZURE_TENANT_ID
+#   AZURE_CLIENT_ID            Service principal app ID
+#   AZURE_CLIENT_SECRET        Service principal secret
+#   AML_WORKSPACE_NAME
+# =============================================================================
+
+trigger: none
+pr:     none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+parameters:
+  - name: forceRetrain
+    displayName: 'Force retrain (overwrite existing model)'
+    type: boolean
+    default: false
+
+variables:
+  - group: mlops-secrets
+
+stages:
+  - stage: Train
+    displayName: 'Train Model on Azure ML'
+    jobs:
+      - job: TrainModel
+        displayName: 'Submit & Monitor AML Training Job'
+        timeoutInMinutes: 120
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.10'
+            displayName: 'Use Python 3.10'
+
+          - script: |
+              pip install --upgrade pip
+              pip install azure-ai-ml azure-identity azureml-core
+            displayName: 'Install Azure ML SDK'
+
+          - task: AzureCLI@2
+            displayName: 'Register AML Environment'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az extension add --name ml --yes --only-show-errors
+                az ml environment create \
+                  --file aml/environment.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --subscription $(AZURE_SUBSCRIPTION_ID) \
+                  --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Submit Training Job'
+            name: SubmitJob
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                JOB_NAME=$(az ml job create \
+                  --file aml/job_train.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --subscription $(AZURE_SUBSCRIPTION_ID) \
+                  --query name -o tsv)
+                echo "Submitted job: $JOB_NAME"
+                echo "##vso[task.setvariable variable=JOB_NAME;isOutput=true]$JOB_NAME"
+
+                az ml job stream \
+                  --name $JOB_NAME \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+
+          - task: AzureCLI@2
+            displayName: 'Download Model Artifacts'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                az ml job download \
+                  --name $(SubmitJob.JOB_NAME) \
+                  --output-name model_output \
+                  --download-path ./artifact_download \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+                mkdir -p models
+                cp -r artifact_download/model_output/. models/
+                ls -lh models/
+
+          - script: |
+              pip install -r requirements.txt
+              python src/register_model.py \
+                --model_path    models/model.pkl \
+                --workspace_name $(AML_WORKSPACE_NAME) \
+                --resource_group $(AZURE_RESOURCE_GROUP) \
+                --subscription_id $(AZURE_SUBSCRIPTION_ID) \
+                --tags "branch=$(Build.SourceBranchName)" "build=$(Build.BuildId)"
+            displayName: 'Register Model in AML Registry'
+            env:
+              AZURE_CLIENT_ID:     $(AZURE_CLIENT_ID)
+              AZURE_CLIENT_SECRET: $(AZURE_CLIENT_SECRET)
+              AZURE_TENANT_ID:     $(AZURE_TENANT_ID)
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Model Artifacts'
+            inputs:
+              targetPath:      'models'
+              artifact:        'model-artifacts'
+              publishLocation: 'pipeline'
+            condition: succeededOrFailed()

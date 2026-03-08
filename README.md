@@ -1,312 +1,266 @@
-# Marketing Propensity Model
+# Marketing Propensity Model — End-to-End MLOps on Azure
 
-## Overview
-
-This project builds a **machine learning model that predicts the likelihood of a customer subscribing to a marketing offer** using the Bank Marketing dataset.
-
-The model is trained using **Logistic Regression** and includes a complete **ML pipeline for training, evaluation, and batch scoring**.
-
-The project is designed to demonstrate **end-to-end MLOps practices**, including:
-
-* Data preprocessing
-* Model training
-* Model evaluation
-* Batch prediction
-* Artifact management
-* Cloud deployment readiness
-
-The system is structured so it can later be deployed using services such as **Azure Machine Learning**, **Azure DevOps**, and **Azure Kubernetes Service (AKS)**.
+Predicts the likelihood of a bank customer subscribing to a marketing offer.
+Built as a **production-grade MLOps solution** using Azure Machine Learning, Azure DevOps, and Azure Kubernetes Service.
 
 ---
 
-# Project Structure
+## Architecture Overview
 
 ```
-marketing-propensity
+GitHub (source control)
+       │
+       ▼
+Azure DevOps CI Pipeline          ← runs on every push to main (lint + smoke tests)
+       │
+       ├─── pipelines/train-pipeline.yml       (on-demand retraining)
+       │         │
+       │         ▼
+       │    Azure ML Workspace
+       │    └── Compute Cluster (cpu-cluster, scale-to-zero)
+       │         └── train.py  →  model.pkl  →  AML Model Registry
+       │
+       ├─── pipelines/batch-score-pipeline.yml  (scheduled / manual)
+       │         │
+       │         ▼
+       │    Download model from AML Registry
+       │    └── score_batch.py  →  predictions.csv  →  Azure Blob Storage
+       │
+       └─── pipelines/deploy-pipeline.yml       (manual)
+                 │
+                 ▼
+            Docker build  →  Azure Container Registry
+                              └── kubectl apply  →  AKS (FastAPI /predict endpoint)
+```
+
+---
+
+## Repository Structure
+
+```
+marketing-propensity/
+│
+├── .gitignore                  # Excludes venv/, *.pkl, outputs/, __pycache__/
+├── .dockerignore               # Excludes data/, models/model.pkl, venv/ from image
+├── Dockerfile                  # FastAPI inference service (python:3.10-slim)
+├── README.md
+├── requirements.txt            # Pinned dependencies
 │
 ├── data/
-│   └── bank_marketing_data.csv
+│   └── bank_marketing_data.csv # Bank Marketing Dataset (UCI)
 │
-├── models/
-│   ├── model.pkl
+├── src/
+│   ├── train/
+│   │   └── train.py            # Training pipeline (load → validate → fit → save)
+│   ├── score/
+│   │   └── score_batch.py      # Batch scoring script (argparse CLI)
+│   ├── serve/
+│   │   └── app.py              # FastAPI real-time inference endpoint
+│   ├── register_model.py       # Registers model with AML Model Registry
+│   └── utils/
+│       └── blob_utils.py       # Azure Blob Storage upload / download helpers
+│
+├── models/                     # Generated artifacts (model.pkl excluded from git)
 │   ├── metrics.json
 │   ├── classification_report.json
 │   └── model_card.json
 │
-├── outputs/
+├── outputs/                    # Local batch scoring output (excluded from git)
 │   └── predictions.csv
 │
-├── src/
-│   ├── train.py
-│   └── score_batch.py
+├── aml/
+│   ├── environment.yml         # Azure ML conda environment definition
+│   └── job_train.yml           # Azure ML command job for training
 │
-├── requirements.txt
-└── README.md
+├── infra/
+│   ├── main.bicep              # Bicep: Storage, Key Vault, ACR, AML, AKS (optional)
+│   └── parameters.json         # Deployment parameters (dev defaults)
+│
+├── pipelines/
+│   ├── train-pipeline.yml      # Azure DevOps: on-demand training pipeline
+│   ├── batch-score-pipeline.yml # Azure DevOps: batch scoring (scheduled / manual)
+│   └── deploy-pipeline.yml     # Azure DevOps: Docker build + AKS deployment
+│
+├── kubernetes/
+│   ├── deployment.yaml         # AKS: Deployment with probes and resource limits
+│   └── service.yaml            # AKS: LoadBalancer Service (port 80 → 5000)
+│
+└── azure-pipelines.yml         # CI: lint + smoke tests on every push to main
 ```
 
 ---
 
-# Dataset
+## Local Quick Start
 
-The dataset used in this project is the **Bank Marketing Dataset**, which contains information about marketing campaigns conducted by a financial institution.
+### 1. Clone and set up
 
-### Example Features
-
-| Feature   | Description                  |
-| --------- | ---------------------------- |
-| age       | Age of the customer          |
-| job       | Type of job                  |
-| marital   | Marital status               |
-| education | Education level              |
-| balance   | Account balance              |
-| housing   | Housing loan status          |
-| loan      | Personal loan status         |
-| contact   | Contact communication type   |
-| campaign  | Number of contacts performed |
-| pdays     | Days since last contact      |
-| previous  | Number of previous contacts  |
-| poutcome  | Outcome of previous campaign |
-
-### Target Variable
-
-```
-target
-```
-
-Values:
-
-```
-yes → customer subscribed
-no  → customer did not subscribe
-```
-
----
-
-# Machine Learning Pipeline
-
-The training pipeline includes:
-
-### 1. Data Preprocessing
-
-Numeric Features:
-
-* Median imputation
-* Standard scaling
-
-Categorical Features:
-
-* Missing value imputation
-* One-hot encoding
-
-### 2. Model
-
-Algorithm:
-
-```
-Logistic Regression
-```
-
-Configuration:
-
-```
-max_iter = 2000
-solver = lbfgs
-```
-
-### 3. Train/Test Split
-
-```
-80% Training
-20% Testing
-```
-
-Stratified sampling is used to preserve class balance.
-
----
-
-# Training the Model
-
-Run the training script from the project root:
-
-```
-python src/train.py
-```
-
-### What the script does
-
-1. Loads the dataset
-2. Validates required columns
-3. Encodes the target variable
-4. Builds the preprocessing pipeline
-5. Trains the Logistic Regression model
-6. Evaluates model performance
-7. Saves model artifacts
-
-### Artifacts Generated
-
-```
-models/model.pkl
-models/metrics.json
-models/classification_report.json
-models/model_card.json
-```
-
-### Example Output
-
-```
-Loading data from: data/bank_marketing_data.csv
-Training Logistic Regression pipeline...
-Saving artifacts to: models/
-ROC-AUC: 0.89
-TRAINING COMPLETE
-```
-
----
-
-# Batch Scoring
-
-Batch scoring generates predictions for a dataset using the trained model.
-
-Run:
-
-```
-python src/score_batch.py
-```
-
-### Process
-
-1. Load trained model
-2. Load input dataset
-3. Run predictions
-4. Generate probability scores
-5. Save results
-
-### Output File
-
-```
-outputs/predictions.csv
-```
-
-### Example Output
-
-| age | job        | balance | prediction | propensity_score |
-| --- | ---------- | ------- | ---------- | ---------------- |
-| 35  | admin      | 2000    | 1          | 0.82             |
-| 41  | technician | 1200    | 0          | 0.23             |
-
----
-
-# Installation
-
-## 1. Clone the repository
-
-```
-git clone https://github.com/yourusername/marketing-propensity.git
+```bash
+git clone https://github.com/ramokhothoanedineoline-cyber/marketing-propensity.git
 cd marketing-propensity
-```
-
-## 2. Create a virtual environment
-
-Linux / Mac:
-
-```
-python3 -m venv venv
-source venv/bin/activate
-```
-
-Windows:
-
-```
-python -m venv venv
-venv\Scripts\activate
-```
-
-## 3. Install dependencies
-
-```
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
----
+### 2. Train the model
 
-# Requirements
-
-Main dependencies:
-
-```
-pandas
-numpy
-scikit-learn
-joblib
-azureml-core
-azure-storage-blob
+```bash
+python src/train/train.py
+# Artifacts saved to: models/model.pkl, metrics.json, classification_report.json, model_card.json
 ```
 
----
+### 3. Run batch scoring
 
-# Model Artifacts
-
-| Artifact                   | Description                 |
-| -------------------------- | --------------------------- |
-| model.pkl                  | Serialized trained model    |
-| metrics.json               | Model evaluation metrics    |
-| classification_report.json | Precision, recall, F1-score |
-| model_card.json            | Model metadata              |
-
----
-
-# Evaluation Metrics
-
-The model is evaluated using:
-
-```
-ROC-AUC
-Precision
-Recall
-F1-score
+```bash
+python src/score/score_batch.py
+# Output saved to: outputs/predictions.csv
 ```
 
-These metrics are saved in:
+### 4. Run the real-time API locally
 
+```bash
+pip install fastapi uvicorn pydantic
+uvicorn src.serve.app:app --host 0.0.0.0 --port 5000 --reload
+# Docs: http://localhost:5000/docs
 ```
-models/metrics.json
-models/classification_report.json
+
+Sample request:
+
+```bash
+curl -s -X POST http://localhost:5000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"instances": [{"age": 35, "balance": 2000, "day": 5, "campaign": 1,
+        "pdays": -1, "previous": 0, "job": "admin.", "marital": "married",
+        "education": "secondary", "default": "no", "housing": "yes",
+        "loan": "no", "contact": "cellular", "month": "may", "poutcome": "unknown"}]}'
 ```
 
 ---
 
-# Future Deployment
+## Azure Deployment
 
-This project is structured to support deployment to:
+### Step 1 — Provision Infrastructure
 
-* Azure Machine Learning
-* Azure DevOps CI/CD pipelines
-* Azure Kubernetes Service (AKS)
-* Azure Blob Storage for batch predictions
+```bash
+az group create --name rg-marketing-propensity-dev --location eastus
 
-Typical production pipeline:
-
+az deployment group create \
+  --resource-group rg-marketing-propensity-dev \
+  --template-file  infra/main.bicep \
+  --parameters     infra/parameters.json
 ```
-GitHub
-   ↓
-Azure DevOps Pipeline
-   ↓
-Train Model
-   ↓
-Containerize Model
-   ↓
-Deploy to AKS
-   ↓
-Batch Predictions
+
+To include AKS for real-time deployment, set `"deployAks": true` in `infra/parameters.json`.
+
+### Step 2 — Configure Azure DevOps
+
+1. Create a **Variable Group** named `mlops-secrets` in Azure DevOps → Pipelines → Library
+2. Add the following secrets:
+
+| Variable | Description |
+|---|---|
+| `AZURE_SERVICE_CONNECTION` | ADO service connection to your Azure subscription |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| `AZURE_RESOURCE_GROUP` | Resource group name |
+| `AZURE_TENANT_ID` | Azure Active Directory tenant ID |
+| `AZURE_CLIENT_ID` | Service principal app ID |
+| `AZURE_CLIENT_SECRET` | Service principal secret (mark as secret) |
+| `AML_WORKSPACE_NAME` | Azure ML workspace name (from Bicep output) |
+| `STORAGE_ACCOUNT_NAME` | Storage account name (from Bicep output) |
+| `ACR_NAME` | Container registry name (from Bicep output) |
+| `AKS_CLUSTER_NAME` | AKS cluster name (if deployAks = true) |
+| `MODEL_VERSION` | Current model version number |
+
+3. Register each pipeline in Azure DevOps pointing to its YAML file:
+   - **CI** → `azure-pipelines.yml`
+   - **Train** → `pipelines/train-pipeline.yml`
+   - **Batch Score** → `pipelines/batch-score-pipeline.yml`
+   - **Deploy** → `pipelines/deploy-pipeline.yml`
+
+### Step 3 — Register AML Environment
+
+```bash
+az ml environment create \
+  --file aml/environment.yml \
+  --workspace-name <AML_WORKSPACE_NAME> \
+  --resource-group <RESOURCE_GROUP>
 ```
+
+### Step 4 — Run Training Pipeline
+
+Trigger manually in Azure DevOps → Pipelines → **Train Marketing Propensity Model**.
+
+This will:
+- Submit `aml/job_train.yml` to the `cpu-cluster` compute cluster
+- Save artifacts to Azure Blob Storage
+- Register the model in AML Model Registry with ROC-AUC and metadata tags
+
+### Step 5 — Deploy to AKS (Real-Time)
+
+Trigger manually: Azure DevOps → Pipelines → **Deploy Marketing Propensity**.
+
+```bash
+# Verify deployment
+kubectl get pods -l app=marketing-propensity
+kubectl get svc  marketing-propensity-service
+```
+
+### Step 6 — Run Batch Scoring
+
+Trigger manually or wait for the Monday 06:00 UTC schedule.
+Predictions are written to: `predictions/<YYYY-MM-DD>/predictions.csv` in Azure Blob Storage.
 
 ---
 
-# Author
+## Model
 
-Dineo Ramokhothoane
-Machine Learning / Data Engineering Project
+| Property | Value |
+|---|---|
+| Algorithm | Logistic Regression |
+| Framework | scikit-learn 1.3.0 |
+| Dataset | Bank Marketing Dataset (UCI) — 4,566 rows |
+| Target | `target` (yes=1 / no=0, customer subscribes) |
+| ROC-AUC | 0.704 |
+| Class balance | 11.6% positive |
+| Features | 6 numeric + 9 categorical (15 total) |
+| Leakage dropped | `duration`, `post_campaign_action` |
+
+### Features
+
+| Feature | Type | Description |
+|---|---|---|
+| `age` | numeric | Customer age |
+| `balance` | numeric | Average yearly balance (EUR) |
+| `day` | numeric | Day of month last contacted |
+| `campaign` | numeric | Contacts during this campaign |
+| `pdays` | numeric | Days since last previous contact (-1 = never) |
+| `previous` | numeric | Number of previous contacts |
+| `job` | categorical | Job type |
+| `marital` | categorical | Marital status |
+| `education` | categorical | Education level |
+| `default` | categorical | Has credit in default |
+| `housing` | categorical | Has housing loan |
+| `loan` | categorical | Has personal loan |
+| `contact` | categorical | Contact communication type |
+| `month` | categorical | Last contact month |
+| `poutcome` | categorical | Outcome of previous campaign |
 
 ---
 
+## API Reference
 
+| Endpoint | Method | Description |
+|---|---|---|
+| `/health` | GET | Liveness probe — always 200 |
+| `/ready` | GET | Readiness probe — 200 when model loaded |
+| `/predict` | POST | Inference — returns predictions + propensity scores |
+| `/docs` | GET | Swagger UI (auto-generated) |
+
+---
+
+## Key Design Decisions
+
+- **No automatic retraining** — training is triggered only on demand to maintain human oversight of new model versions
+- **Model stored in AML Registry** — versioned, tagged with ROC-AUC and build metadata; never stored in git
+- **`DefaultAzureCredential`** — no hard-coded secrets anywhere in the codebase; uses service principal in CI/CD, Managed Identity in Azure
+- **Scale-to-zero compute** — AML compute cluster scales to 0 nodes when idle, minimising cost
+- **Batch + real-time** — batch scoring for scheduled campaigns; FastAPI endpoint for real-time propensity lookups
