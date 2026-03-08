@@ -113,47 +113,10 @@ stages:
             displayName: 'Verify project structure'
 
 # =============================================================================
-# Stage 2: Infrastructure Validation
-# Compile Bicep and run a what-if preview.
-# No real changes are applied — safe to run on every PR.
-# =============================================================================
-  - stage: InfraCheck
-    displayName: 'Infrastructure Validation'
-    dependsOn: Validate
-    jobs:
-      - job: BicepValidate
-        displayName: 'Bicep compile and what-if'
-        steps:
-          - task: AzureCLI@2
-            displayName: 'Compile Bicep templates'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                az bicep install
-                echo "=== Compiling infra/main.bicep ==="
-                az bicep build --file infra/main.bicep
-                echo "Bicep compilation passed."
-
-          - task: AzureCLI@2
-            displayName: 'What-if preview (no deployment)'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Running what-if against $(AZURE_RESOURCE_GROUP) ==="
-                az deployment group what-if \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --template-file  infra/main.bicep \
-                  --parameters     infra/parameters.json \
-                  --result-format  FullResourcePayloads
-
-# =============================================================================
-# Stage 3: Docker Build and Push
+# Stage 2: Docker Build and Push
 # Build the ML container image and push it to ACR.
-# Runs in parallel with InfraCheck (both depend only on Validate).
+# Must succeed before infrastructure is validated — the AML workspace
+# references the ACR, so the image should exist before infra runs.
 # =============================================================================
   - stage: DockerBuild
     displayName: 'Docker Build and Push'
@@ -185,19 +148,55 @@ stages:
                 echo "Image available at: $(FULL_IMAGE)"
 
 # =============================================================================
+# Stage 3: Infrastructure Validation
+# Compile Bicep and run a what-if preview.
+# Runs after DockerBuild so the image exists in ACR before infra is checked.
+# No real changes are applied — safe to run on every PR.
+# =============================================================================
+  - stage: InfraCheck
+    displayName: 'Infrastructure Validation'
+    dependsOn: DockerBuild
+    jobs:
+      - job: BicepValidate
+        displayName: 'Bicep compile and what-if'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Compile Bicep templates'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az bicep install
+                echo "=== Compiling infra/main.bicep ==="
+                az bicep build --file infra/main.bicep
+                echo "Bicep compilation passed."
+
+          - task: AzureCLI@2
+            displayName: 'What-if preview (no deployment)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Running what-if against $(AZURE_RESOURCE_GROUP) ==="
+                az deployment group what-if \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --template-file  infra/main.bicep \
+                  --parameters     infra/parameters.json \
+                  --result-format  FullResourcePayloads
+
+# =============================================================================
 # Stage 4: Infrastructure Deployment  (main branch only)
 # Incremental Bicep deployment — only changed resources are updated.
 # Existing resources (storage, ACR, KV, App Insights, etc.) are not touched.
 # =============================================================================
   - stage: InfraDeploy
     displayName: 'Infrastructure Deployment'
-    dependsOn:
-      - InfraCheck
-      - DockerBuild
+    dependsOn: InfraCheck
     condition: >
       and(
         succeeded('InfraCheck'),
-        succeeded('DockerBuild'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
