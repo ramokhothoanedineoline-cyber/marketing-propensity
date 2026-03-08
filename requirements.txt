@@ -1,0 +1,6 @@
+pandas
+numpy
+scikit-learn
+joblib
+azureml-core
+azure-storage-blob

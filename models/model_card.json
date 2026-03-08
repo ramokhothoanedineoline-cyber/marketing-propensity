@@ -1,0 +1,28 @@
+{
+  "model_type": "LogisticRegression",
+  "target": "target",
+  "dropped_columns": [
+    "duration",
+    "post_campaign_action"
+  ],
+  "numeric_features": [
+    "age",
+    "balance",
+    "day",
+    "campaign",
+    "pdays",
+    "previous"
+  ],
+  "categorical_features": [
+    "job",
+    "marital",
+    "education",
+    "default",
+    "housing",
+    "loan",
+    "contact",
+    "month",
+    "poutcome"
+  ],
+  "created_utc_iso": "2026-03-07T17:21:10.528031+00:00"
+}

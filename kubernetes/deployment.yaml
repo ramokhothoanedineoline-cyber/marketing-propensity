@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: marketing-propensity
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: marketing-propensity
+  template:
+    metadata:
+      labels:
+        app: marketing-propensity
+    spec:
+      containers:
+      - name: marketing-propensity
+        image: mlregistry.azurecr.io/marketing-propensity:latest
+        ports:
+        - containerPort: 5000
