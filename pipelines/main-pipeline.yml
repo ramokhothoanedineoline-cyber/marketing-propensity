@@ -9,8 +9,8 @@
 #   5. DockerPush    — login to ACR and push the built image (main branch only)
 #   6. AMLJob        — submit Azure ML training job (main branch only)
 #
-# Uses Microsoft-hosted agents (vmImage: ubuntu-latest).
-# No self-hosted agent pool required.
+# Uses the SelfHosted agent pool (self-hosted agent on your machine).
+# Microsoft-hosted agents require a paid parallelism plan — use SelfHosted instead.
 #
 # All Azure resources already exist in ml-project-rg.
 # The Bicep deployment (Stage 4) is incremental — existing resources are
@@ -41,7 +41,7 @@ pr:
       - main
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 variables:
   - group: mlops-variables
@@ -66,12 +66,6 @@ stages:
       - job: Lint
         displayName: 'Lint, tests, and structure check'
         steps:
-          - task: UsePythonVersion@0
-            displayName: 'Use Python 3.10'
-            inputs:
-              versionSpec: '3.10'
-              addToPath: true
-
           - script: |
               pip install --upgrade pip
               pip install -r requirements.txt

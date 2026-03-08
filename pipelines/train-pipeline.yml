@@ -22,7 +22,7 @@ trigger: none
 pr:     none
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 parameters:
   - name: forceRetrain
@@ -164,11 +164,6 @@ stages:
         displayName: 'Submit & Monitor AML Training Job'
         timeoutInMinutes: 120
         steps:
-          - task: UsePythonVersion@0
-            inputs:
-              versionSpec: '3.10'
-            displayName: 'Use Python 3.10'
-
           - script: |
               pip install --upgrade pip
               pip install azure-ai-ml azure-identity azureml-core

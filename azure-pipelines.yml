@@ -24,7 +24,7 @@ pr:
       - main
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 stages:
   - stage: CI

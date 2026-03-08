@@ -32,7 +32,7 @@ pr:
     include: [infra/**]
 
 pool:
-  vmImage: ubuntu-latest
+  name: SelfHosted
 
 variables:
   - group: mlops-variables
