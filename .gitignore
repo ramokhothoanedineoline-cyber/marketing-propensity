@@ -13,9 +13,10 @@ build/
 # Jupyter
 .ipynb_checkpoints/
 
-# ML artifacts (keep models/ tracked, exclude large binaries if needed)
+# ML artifacts — binaries should not be committed; use a model registry instead
 *.pkl
 *.joblib
+models/model.pkl
 
 # Environment
 .env
