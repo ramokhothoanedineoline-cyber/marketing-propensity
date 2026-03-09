@@ -57,6 +57,8 @@ variables:
     value: $(Build.BuildId)
   - name: FULL_IMAGE
     value: $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)
+  - name: ACR_SERVICE_CONNECTION
+    value: mktprop-acr-service-connection
 
 # =============================================================================
 # Stage 1 — Code Quality & Smoke Tests
@@ -184,35 +186,17 @@ stages:
       - job: DockerBuildPush
         displayName: 'Build and push Docker image to mktpropdevfq7lv6acr'
         steps:
-          - task: AzureCLI@2
-            displayName: 'Build Docker image'
+          - task: Docker@2
+            displayName: 'Build and push training image'
             inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Building $(FULL_IMAGE) ==="
-                docker build \
-                  --cache-from $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                  --tag $(FULL_IMAGE) \
-                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                  .
-                echo "Build complete: $(FULL_IMAGE)"
-
-          - task: AzureCLI@2
-            displayName: 'Push Docker image to ACR (mktpropdevfq7lv6acr)'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Authenticating to mktpropdevfq7lv6acr ==="
-                az acr login --name mktpropdevfq7lv6acr
-
-                echo "=== Pushing $(FULL_IMAGE) ==="
-                docker push $(FULL_IMAGE)
-                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
-                echo "Image pushed: $(FULL_IMAGE)"
+              containerRegistry: '$(ACR_SERVICE_CONNECTION)'
+              repository: '$(IMAGE_NAME)'
+              command: buildAndPush
+              Dockerfile: Dockerfile
+              buildContext: .
+              tags: |
+                $(IMAGE_TAG)
+                latest
 
 # =============================================================================
 # Stage 4 — Model Training (Azure ML)
