@@ -200,17 +200,16 @@ stages:
                 echo "=== Getting ACR token ==="
                 TOKEN=$(az acr login --name $ACR_NAME --expose-token --output tsv --query accessToken)
 
-                export ACR_NAME IMG TAG TOKEN
-                sg docker -c '
-                  set -e
-                  echo "$TOKEN" | docker login "$ACR_NAME.azurecr.io" \
-                    --username 00000000-0000-0000-0000-000000000000 --password-stdin
-                  echo "=== Building image ==="
-                  docker build -t "$ACR_NAME.azurecr.io/$IMG:$TAG" -t "$ACR_NAME.azurecr.io/$IMG:latest" -f Dockerfile .
-                  echo "=== Pushing image ==="
-                  docker push "$ACR_NAME.azurecr.io/$IMG:$TAG"
-                  docker push "$ACR_NAME.azurecr.io/$IMG:latest"
-                '
+                echo "=== Logging into ACR ==="
+                echo "$TOKEN" | docker login "$ACR_NAME.azurecr.io" \
+                  --username 00000000-0000-0000-0000-000000000000 --password-stdin
+
+                echo "=== Building image ==="
+                docker build -t "$ACR_NAME.azurecr.io/$IMG:$TAG" -t "$ACR_NAME.azurecr.io/$IMG:latest" -f Dockerfile .
+
+                echo "=== Pushing image ==="
+                docker push "$ACR_NAME.azurecr.io/$IMG:$TAG"
+                docker push "$ACR_NAME.azurecr.io/$IMG:latest"
                 echo "Pushed: $ACR_NAME.azurecr.io/$IMG:$TAG"
 
 # =============================================================================
