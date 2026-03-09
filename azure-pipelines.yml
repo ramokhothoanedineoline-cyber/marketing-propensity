@@ -3,12 +3,11 @@
 #
 # Stages (in order):
 #   1. Validate      — lint, unit tests, project-structure check
-#   2. DockerBuild   — build and tag Docker image (no push yet)
+#   2. Docker        — build, tag and push image to ACR (main branch only pushes)
 #   3. InfraCheck    — Bicep compile + what-if preview (no deployment)
 #   4. InfraDeploy   — idempotent Bicep deploy (main branch only)
-#   5. DockerPush    — login to ACR and push the built image (main branch only)
-#   6. AMLJob        — train model + register in AML Model Registry (main branch only)
-#   7. BatchScoring  — batch inference on mktprop-devcompute → predictions to blob (main branch only)
+#   5. AMLJob        — train model + register in AML Model Registry (main branch only)
+#   6. BatchScoring  — batch inference on mktprop-devcompute → predictions to blob (main branch only)
 #
 # Uses the SelfHosted agent pool (self-hosted agent on your machine).
 # Microsoft-hosted agents require a paid parallelism plan — use SelfHosted instead.
@@ -110,17 +109,16 @@ stages:
             displayName: 'Verify project structure'
 
 # =============================================================================
-# Stage 2: Docker Build
-# Build and tag the ML container image locally.
-# The image is NOT pushed yet — pushing happens after infrastructure is
-# confirmed healthy (Stage 5), so ACR is never polluted by a broken infra state.
+# Stage 2: Docker Build and Push
+# Build and tag the ML container image. On main branch, also login to ACR
+# and push immediately — build and push always go together.
 # =============================================================================
-  - stage: DockerBuild
-    displayName: 'Docker Build'
+  - stage: Docker
+    displayName: 'Docker Build + Push'
     dependsOn: Validate
     jobs:
-      - job: Build
-        displayName: 'Build $(IMAGE_NAME):$(IMAGE_TAG)'
+      - job: BuildAndPush
+        displayName: 'Build and push $(IMAGE_NAME):$(IMAGE_TAG)'
         steps:
           - script: |
               echo "=== Building $(FULL_IMAGE) ==="
@@ -131,6 +129,28 @@ stages:
                 .
               echo "Build complete: $(FULL_IMAGE)"
             displayName: 'Build Docker image'
+
+          - task: AzureCLI@2
+            displayName: 'Push to ACR (main branch only)'
+            condition: >
+              and(
+                succeeded(),
+                eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+                ne(variables['Build.Reason'], 'PullRequest')
+              )
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Authenticating to ACR ==="
+                az acr login --name mktpropdevfq7lv6acr
+
+                echo "=== Pushing $(FULL_IMAGE) ==="
+                docker push $(FULL_IMAGE)
+                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
+
+                echo "Image pushed: $(FULL_IMAGE)"
 
 # =============================================================================
 # Stage 3: Infrastructure Validation
@@ -179,11 +199,11 @@ stages:
     displayName: 'Infrastructure Deployment'
     dependsOn:
       - InfraCheck
-      - DockerBuild
+      - Docker
     condition: >
       and(
         succeeded('InfraCheck'),
-        succeeded('DockerBuild'),
+        succeeded('Docker'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -227,62 +247,15 @@ stages:
                 echo "Infrastructure deployment complete."
 
 # =============================================================================
-# Stage 5: Docker Push  (main branch only)
-# Login to ACR and push the image that was built in Stage 2.
-# Runs after infrastructure is deployed so ACR and its RBAC assignments exist.
-# =============================================================================
-  - stage: DockerPush
-    displayName: 'Push Docker Image to ACR'
-    dependsOn: InfraDeploy
-    condition: >
-      and(
-        succeeded('InfraDeploy'),
-        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-        ne(variables['Build.Reason'], 'PullRequest')
-      )
-    jobs:
-      - job: Push
-        displayName: 'Push $(IMAGE_NAME):$(IMAGE_TAG) to ACR'
-        steps:
-          - task: AzureCLI@2
-            displayName: 'Login to ACR and push image'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Authenticating to ACR ==="
-                az acr login --name mktpropdevfq7lv6acr
-
-                # Self-hosted agent: image from DockerBuild stage persists in the
-                # local Docker daemon — skip rebuild if the tagged image is present
-                if docker image inspect $(FULL_IMAGE) &>/dev/null; then
-                  echo "=== Image found from DockerBuild stage — skipping rebuild ==="
-                else
-                  echo "=== Image not found locally — rebuilding ==="
-                  docker build \
-                    --cache-from $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                    --tag $(FULL_IMAGE) \
-                    --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                    .
-                fi
-
-                echo "=== Pushing $(FULL_IMAGE) ==="
-                docker push $(FULL_IMAGE)
-                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
-
-                echo "Image pushed: $(FULL_IMAGE)"
-
-# =============================================================================
-# Stage 6: Azure ML Job Submission  (main branch only)
+# Stage 5: Azure ML Job Submission  (main branch only)
 # Registers the AML environment, then submits the training job and streams logs.
 # =============================================================================
   - stage: AMLJob
     displayName: 'Train Model + Register (AML)'
-    dependsOn: DockerPush
+    dependsOn: InfraDeploy
     condition: >
       and(
-        succeeded('DockerPush'),
+        succeeded('InfraDeploy'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
