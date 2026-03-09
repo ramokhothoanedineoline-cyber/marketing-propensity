@@ -71,7 +71,7 @@ pr:
       - Dockerfile
 
 pool:
-  name: SelfHosted
+  name: self-hosted
 
 variables:
   - group: mlops-variables
