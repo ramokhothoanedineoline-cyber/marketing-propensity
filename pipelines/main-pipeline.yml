@@ -1,7 +1,17 @@
 # =============================================================================
 # pipelines/main-pipeline.yml — Consolidated MLOps Pipeline
 #
-# Stages (in order):
+# SINGLE SELF-HOSTED AGENT NOTE:
+#   This repository uses one self-hosted agent in the "SelfHosted" pool.
+#   To prevent queue congestion:
+#     - trigger.batch: true  — collapses concurrent commits into one run
+#     - pr.batch: true       — collapses concurrent PR updates into one run
+#     - path filters         — only runs when relevant files change
+#     - autoCancel: true     — cancels older queued PR runs on new commits
+#   All stages run sequentially so the agent is never requested more than
+#   once at a time within a single pipeline run.
+#
+# Stages (in order — sequential, one agent slot throughout):
 #   1. Validate      — lint, unit tests, project-structure check
 #   2. DockerBuild   — build and tag Docker image (no push yet)
 #   3. InfraCheck    — Bicep compile + what-if preview (no deployment)
@@ -9,13 +19,6 @@
 #   5. DockerPush    — login to ACR and push the built image (main branch only)
 #   6. AMLJob        — train model + register in AML Model Registry (main branch only)
 #   7. BatchScoring  — batch inference on mktprop-devcompute → predictions to blob (main branch only)
-#
-# Uses the SelfHosted agent pool (self-hosted agent on your machine).
-# Microsoft-hosted agents require a paid parallelism plan — use SelfHosted instead.
-#
-# All Azure resources already exist in ml-project-rg.
-# The Bicep deployment (Stage 4) is incremental — existing resources are
-# reused and never recreated unnecessarily.
 #
 # PREREQUISITES — Variable Group "mlops-variables" must contain:
 #   AZURE_SERVICE_CONNECTION   ADO service connection name
@@ -26,20 +29,37 @@
 # =============================================================================
 
 trigger:
+  batch: true          # collapse concurrent commits — one run at a time
   branches:
     include:
       - main
       - feature/*
       - bugfix/*
   paths:
+    include:
+      - src/**
+      - requirements.txt
+      - aml/**
+      - infra/**
+      - Dockerfile
+      - azure-pipelines.yml
     exclude:
       - '**.md'
       - 'docs/**'
 
 pr:
+  batch: true          # collapse concurrent PR updates — one run at a time
+  autoCancel: true     # cancel older queued PR runs when new commits arrive
   branches:
     include:
       - main
+  paths:
+    include:
+      - src/**
+      - requirements.txt
+      - aml/**
+      - infra/**
+      - Dockerfile
 
 pool:
   name: SelfHosted

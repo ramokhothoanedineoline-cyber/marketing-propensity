@@ -1,7 +1,15 @@
 # =============================================================================
 # batch-score-pipeline.yml — Azure DevOps: Batch Scoring Pipeline
 #
-# Trigger : manual OR scheduled (every Monday 06:00 UTC)
+# SINGLE SELF-HOSTED AGENT NOTE:
+#   This repository uses one self-hosted agent in the "SelfHosted" pool.
+#   This pipeline runs on a fixed weekly schedule (Monday 06:00 UTC) or
+#   manually. No push trigger is set, so it never competes with other
+#   pipelines triggered by code commits.
+#   always: false ensures the schedule does not fire if there are no new
+#   commits on main since the last run.
+#
+# Trigger : manual OR scheduled (every Monday 06:00 UTC = 08:00 SAST)
 # What it does:
 #   1. Download the latest registered model from AML Model Registry
 #   2. Download batch_input.csv from the batch-input blob container
@@ -13,9 +21,6 @@
 #   AZURE_RESOURCE_GROUP
 #   AML_WORKSPACE_NAME         (from infra pipeline output)
 #   STORAGE_ACCOUNT_NAME       (from infra pipeline output)
-#
-# Before running this pipeline, upload your batch input CSV to the
-# batch-input container (see README.md → Step 7).
 # =============================================================================
 
 trigger: none
@@ -23,10 +28,10 @@ pr:     none
 
 schedules:
   - cron: '0 6 * * 1'
-    displayName: 'Weekly batch scoring — Monday 06:00 UTC'
+    displayName: 'Weekly batch scoring — Monday 06:00 UTC (08:00 SAST)'
     branches:
       include: [main]
-    always: false
+    always: false      # skip if no new commits on main since last run
 
 pool:
   name: SelfHosted
