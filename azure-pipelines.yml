@@ -1,40 +1,14 @@
-# =============================================================================
-# azure-pipelines.yml — marketing-propensity ORCHESTRATOR
+# azure-pipelines.yml — The ONLY auto-triggered pipeline.
+# All other pipelines (infra, train, batch-score, deploy) are manual only.
 #
-# THIS IS THE ONLY PIPELINE THAT TRIGGERS AUTOMATICALLY.
+# Stages (sequential, single self-hosted agent):
+#   1. Code Quality & Smoke Tests              — every push + PR
+#   2. Infrastructure Validation & Deployment  — main branch only
+#   3. Container Build & Registry Push         — main branch only
+#   4. Model Training (Azure ML)               — main branch only
+#   5. Batch Prediction Pipeline               — main branch only
 #
-# WHY SINGLE ORCHESTRATOR:
-#   This project uses one self-hosted agent in the "self-hosted" pool.
-#   Running multiple pipelines simultaneously would queue concurrent jobs
-#   on that single agent and cause Azure DevOps queue congestion.
-#   By having only this pipeline auto-trigger, all work is serialised
-#   and the agent handles one job at a time.
-#
-# All other pipelines are MANUAL ONLY (trigger: none / pr: none):
-#   pipelines/infra-pipeline.yml          — isolated infra ops
-#   pipelines/train-pipeline.yml          — standalone train runs
-#   pipelines/batch-score-pipeline.yml    — ad-hoc / scheduled scoring
-#
-# Stages (run sequentially — one agent slot throughout):
-#   1. CodeQuality     — lint, smoke tests (every push + PR)
-#   2. Infrastructure  — Bicep what-if + incremental deploy (main branch only)
-#   3. ContainerBuild  — Docker build + push to ACR (main branch only)
-#   4. ModelTraining   — register env, submit AML job, register model (main only)
-#   5. BatchPrediction — download model, score batch, upload predictions (main only)
-#
-# trigger.batch: true collapses concurrent pushes into one run so the agent
-# is never asked to queue more than one run at a time.
-#
-# Stages 2-5 run on main branch only (not on PRs / feature branches).
-# PRs receive Stage 1 only.
-#
-# PREREQUISITES — Variable Group "mlops-variables":
-#   AZURE_SERVICE_CONNECTION   ADO service connection name
-#   AZURE_RESOURCE_GROUP       ml-project-rg
-#   AZURE_LOCATION             eastus
-#   AML_WORKSPACE_NAME         mktprop-dev-mlw
-#   STORAGE_ACCOUNT_NAME       mktpropdevfq7lv6
-# =============================================================================
+# Requires variable group: mlops-variables
 
 name: marketing-propensity
 
@@ -286,6 +260,38 @@ stages:
                   --only-show-errors || echo "Dataset version already registered."
 
           - task: AzureCLI@2
+            displayName: 'Grant AcrPull to AML workspace identity'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # AML pulls base environment images through the workspace ACR.
+                # The workspace system-assigned identity must have AcrPull or the job fails.
+                ACR_ID=$(az acr show \
+                  --name            mktpropdevfq7lv6acr \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           id -o tsv)
+
+                PRINCIPAL_ID=$(az ml workspace show \
+                  --name            $(AML_WORKSPACE_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           "identity.principal_id" -o tsv)
+
+                az role assignment create \
+                  --assignee-object-id  "$PRINCIPAL_ID" \
+                  --assignee-principal-type ServicePrincipal \
+                  --role                AcrPull \
+                  --scope               "$ACR_ID" \
+                  --only-show-errors 2>&1 | grep -v "already exists" || true
+
+                az ml workspace sync-keys \
+                  --name            $(AML_WORKSPACE_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP)
+
+                echo "AcrPull role confirmed and workspace keys synced."
+
+          - task: AzureCLI@2
             displayName: 'Register AML environment (idempotent)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
@@ -333,7 +339,33 @@ stages:
 
                 echo "Final job status: $STATUS"
                 if [ "$STATUS" != "Completed" ]; then
-                  echo "ERROR: AML job did not complete (status: $STATUS)"
+                  echo "##[error]AML job did not complete (status: $STATUS)"
+                  echo ""
+                  echo "=== Job details ==="
+                  az ml job show \
+                    --name           $JOB_NAME \
+                    --workspace-name $(AML_WORKSPACE_NAME) \
+                    --resource-group $(AZURE_RESOURCE_GROUP) \
+                    --output         table
+
+                  echo ""
+                  echo "=== Error logs ==="
+                  az ml job download \
+                    --name           $JOB_NAME \
+                    --download-path  ./job_logs \
+                    --workspace-name $(AML_WORKSPACE_NAME) \
+                    --resource-group $(AZURE_RESOURCE_GROUP) \
+                    --only-show-errors 2>/dev/null || true
+
+                  # Print driver log and any error files if present
+                  for f in $(find ./job_logs -type f \( -name "*.txt" -o -name "*.log" \) 2>/dev/null | head -10); do
+                    echo ""
+                    echo "--- $f ---"
+                    cat "$f"
+                  done
+
+                  echo ""
+                  echo "Job URL: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(az account show --query id -o tsv)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"
                   exit 1
                 fi
                 echo "AML training job completed successfully."

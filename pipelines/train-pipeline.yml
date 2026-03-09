@@ -1,35 +1,12 @@
-# =============================================================================
-# train-pipeline.yml — Azure DevOps: Model Training Pipeline
-#
-# SINGLE SELF-HOSTED AGENT NOTE:
-#   This repository uses one self-hosted agent in the "SelfHosted" pool.
-#   azure-pipelines.yml is the sole auto-triggered orchestrator and includes
-#   AML training as Stage 3. This pipeline is manual-only (trigger: none)
-#   to prevent queue congestion on the single self-hosted agent.
-#   Run it manually for standalone / re-run training scenarios.
-#
-# Trigger : manual only
-# What it does:
-#   1. Upload bank_marketing_data.csv to AML as a versioned data asset
-#   2. Register the conda environment in AML (idempotent)
-#   3. Submit training job to AML compute cluster
-#   4. Stream job logs and wait for completion
-#   5. Download model artefacts from the completed job
-#   6. Register the trained model in AML Model Registry with version tags
-#
-# PREREQUISITES — Variable Group "mlops-variables":
-#   AZURE_SERVICE_CONNECTION
-#   AZURE_SUBSCRIPTION_ID
-#   AZURE_RESOURCE_GROUP
-#   AML_WORKSPACE_NAME         (from infra pipeline output)
-#   STORAGE_ACCOUNT_NAME       (from infra pipeline output)
-# =============================================================================
+# train-pipeline.yml — Manual only. Registers data, trains on AML, registers model.
+# Run manually for standalone training runs.
+# Requires variable group: mlops-variables
 
 trigger: none
 pr:     none
 
 pool:
-  name: SelfHosted
+  name: self-hosted
 
 parameters:
   - name: forceRetrain

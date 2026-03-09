@@ -1,28 +1,6 @@
-# =============================================================================
-# batch-score-pipeline.yml — Azure DevOps: Batch Scoring Pipeline
-#
-# SINGLE SELF-HOSTED AGENT NOTE:
-#   This repository uses one self-hosted agent in the "SelfHosted" pool.
-#   azure-pipelines.yml is the sole auto-triggered orchestrator and includes
-#   batch scoring as Stage 4. This pipeline runs on a fixed weekly schedule
-#   (Monday 06:00 UTC) or manually. No push trigger is set, so it never
-#   competes with the orchestrator pipeline triggered by code commits.
-#   always: false ensures the schedule does not fire if there are no new
-#   commits on main since the last run.
-#
-# Trigger : manual OR scheduled (every Monday 06:00 UTC = 08:00 SAST)
-# What it does:
-#   1. Download the latest registered model from AML Model Registry
-#   2. Download batch_input.csv from the batch-input blob container
-#   3. Run score_batch.py locally on the ADO agent
-#   4. Upload prediction results to the batch-predictions blob container
-#
-# PREREQUISITES — Variable Group "mlops-variables":
-#   AZURE_SERVICE_CONNECTION
-#   AZURE_RESOURCE_GROUP
-#   AML_WORKSPACE_NAME         (from infra pipeline output)
-#   STORAGE_ACCOUNT_NAME       (from infra pipeline output)
-# =============================================================================
+# batch-score-pipeline.yml — Manual or scheduled (Mon 06:00 UTC).
+# Downloads latest model, scores batch input, uploads predictions.
+# Requires variable group: mlops-variables
 
 trigger: none
 pr:     none
@@ -35,7 +13,7 @@ schedules:
     always: false      # skip if no new commits on main since last run
 
 pool:
-  name: SelfHosted
+  name: self-hosted
 
 variables:
   - group: mlops-variables

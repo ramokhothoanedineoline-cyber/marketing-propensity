@@ -1,31 +1,12 @@
-# =============================================================================
-# infra-pipeline.yml — Azure DevOps: Infrastructure Deployment Pipeline
-#
-# SINGLE SELF-HOSTED AGENT NOTE:
-#   Auto-trigger is DISABLED on this pipeline.
-#   azure-pipelines.yml is the sole auto-triggered orchestrator; it includes
-#   an InfraDeploy stage that covers the same work.
-#   Running this pipeline automatically alongside the orchestrator would
-#   queue two simultaneous runs on the single self-hosted agent.
-#
-# Trigger : manual only (for isolated infra operations)
-# Stages  : 1. Validate (Bicep what-if, runs on PRs too)
-#           2. Deploy   (only on merges to main)
-#
-# PREREQUISITES — Variable Group "mlops-variables" must contain:
-#   AZURE_SERVICE_CONNECTION   ADO service connection name
-#   AZURE_SUBSCRIPTION_ID      Azure subscription ID
-#   AZURE_RESOURCE_GROUP       Target resource group (created if not exists)
-#   AZURE_LOCATION             Azure region, e.g. eastus
-# =============================================================================
+# infra-pipeline.yml — Manual only. Validates and deploys Bicep infrastructure.
+# Run manually for isolated infra ops; azure-pipelines.yml handles it automatically.
+# Requires variable group: mlops-variables
 
-# Auto-trigger disabled — main-pipeline.yml is the sole orchestrator.
-# Run this pipeline manually for isolated infra operations.
 trigger: none
 pr:     none
 
 pool:
-  name: SelfHosted
+  name: self-hosted
 
 variables:
   - group: mlops-variables
