@@ -186,18 +186,21 @@ stages:
         displayName: 'Build and push Docker image to mktpropdevfq7lv6acr'
         steps:
           - task: AzureCLI@2
-            displayName: 'Build and push training image (ACR cloud build)'
+            displayName: 'Build and push training image'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az acr build \
-                  --registry mktpropdevfq7lv6acr \
-                  --image $(IMAGE_NAME):$(IMAGE_TAG) \
-                  --image $(IMAGE_NAME):latest \
+                az acr login --name mktpropdevfq7lv6acr
+                docker build \
+                  --tag $(FULL_IMAGE) \
+                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
                   --file Dockerfile \
                   .
+                docker push $(FULL_IMAGE)
+                docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
+                echo "Pushed: $(FULL_IMAGE)"
 
 # =============================================================================
 # Stage 4 — Model Training (Azure ML)
