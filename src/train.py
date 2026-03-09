@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+import mlflow
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
@@ -261,6 +262,16 @@ def main() -> None:
     print(f"ROC-AUC: {results['roc_auc']:.4f}")
     for name, fpath in paths.items():
         print(f"  {name} -> {fpath}")
+
+    # MLflow logging — metrics appear in Azure ML Studio under the experiment
+    with mlflow.start_run():
+        mlflow.log_param("test_size", results["test_size"])
+        mlflow.log_param("random_state", results["random_state"])
+        mlflow.log_param("model_type", "LogisticRegression")
+        mlflow.log_metric("roc_auc", results["roc_auc"])
+        mlflow.log_metric("row_count", results["row_count"])
+        mlflow.log_metric("positive_rate", results["positive_rate"])
+
     print("TRAINING COMPLETE")
 
 

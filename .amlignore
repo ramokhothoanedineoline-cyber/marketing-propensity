@@ -1,11 +1,18 @@
 # Files excluded from Azure ML job code snapshot uploads
+# Large folders that must not be uploaded with the src snapshot
+data/
+models/
+kubernetes/
+pipelines/
+infra/
+docs/
+# Dev/build artefacts
 venv/
 .git/
 __pycache__/
 *.pyc
 *.egg-info/
 outputs/
-models/*.pkl
 .env
 .vscode/
 node_modules/
