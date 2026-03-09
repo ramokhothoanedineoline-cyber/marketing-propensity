@@ -192,7 +192,11 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az acr login --name mktpropdevfq7lv6acr
+                # Authenticate Docker to ACR using expose-token (no docker daemon needed for login)
+                ACR_TOKEN=$(az acr login --name mktpropdevfq7lv6acr --expose-token --output tsv --query accessToken)
+                echo "$ACR_TOKEN" | docker login mktpropdevfq7lv6acr.azurecr.io \
+                  --username 00000000-0000-0000-0000-000000000000 \
+                  --password-stdin
                 docker build \
                   --tag $(FULL_IMAGE) \
                   --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
