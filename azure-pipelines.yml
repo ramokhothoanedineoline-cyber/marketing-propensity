@@ -36,6 +36,8 @@
 #   STORAGE_ACCOUNT_NAME       mktpropdevfq7lv6
 # =============================================================================
 
+name: marketing-propensity
+
 trigger:
   batch: true          # collapse concurrent commits — one run at a time
   branches:
