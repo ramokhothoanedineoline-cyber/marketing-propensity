@@ -68,9 +68,9 @@ stages:
         displayName: 'Lint, tests, and structure check'
         steps:
           - script: |
-              pip install --upgrade pip
-              pip install -r requirements.txt
-              pip install flake8
+              pip install -q --upgrade pip
+              pip install -q -r requirements.txt
+              pip install -q flake8
             displayName: 'Install dependencies'
 
           - script: |
@@ -125,6 +125,7 @@ stages:
           - script: |
               echo "=== Building $(FULL_IMAGE) ==="
               docker build \
+                --cache-from $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
                 --tag $(FULL_IMAGE) \
                 --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
                 .
@@ -138,7 +139,7 @@ stages:
 # =============================================================================
   - stage: InfraCheck
     displayName: 'Infrastructure Validation'
-    dependsOn: DockerBuild
+    dependsOn: Validate
     jobs:
       - job: BicepValidate
         displayName: 'Bicep compile and what-if'
@@ -150,7 +151,7 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az bicep install
+                az bicep version &>/dev/null || az bicep install
                 echo "=== Compiling infra/main.bicep ==="
                 az bicep build --file infra/main.bicep
                 echo "Bicep compilation passed."
@@ -167,7 +168,7 @@ stages:
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
                   --parameters     infra/parameters.json \
-                  --result-format  FullResourcePayloads
+                  --result-format  ResourceIdAndApiVersion
 
 # =============================================================================
 # Stage 4: Infrastructure Deployment  (main branch only)
@@ -176,10 +177,13 @@ stages:
 # =============================================================================
   - stage: InfraDeploy
     displayName: 'Infrastructure Deployment'
-    dependsOn: InfraCheck
+    dependsOn:
+      - InfraCheck
+      - DockerBuild
     condition: >
       and(
         succeeded('InfraCheck'),
+        succeeded('DockerBuild'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -194,7 +198,7 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az bicep install
+                az bicep version &>/dev/null || az bicep install
 
                 # Skip role assignment creation if storage already exists
                 # (prevents RoleAssignmentExists errors on re-deployments)
@@ -250,11 +254,18 @@ stages:
                 echo "=== Authenticating to ACR ==="
                 az acr login --name mktpropdevfq7lv6acr
 
-                echo "=== Rebuilding image (agents are stateless — must rebuild) ==="
-                docker build \
-                  --tag $(FULL_IMAGE) \
-                  --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
-                  .
+                # Self-hosted agent: image from DockerBuild stage persists in the
+                # local Docker daemon — skip rebuild if the tagged image is present
+                if docker image inspect $(FULL_IMAGE) &>/dev/null; then
+                  echo "=== Image found from DockerBuild stage — skipping rebuild ==="
+                else
+                  echo "=== Image not found locally — rebuilding ==="
+                  docker build \
+                    --cache-from $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                    --tag $(FULL_IMAGE) \
+                    --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                    .
+                fi
 
                 echo "=== Pushing $(FULL_IMAGE) ==="
                 docker push $(FULL_IMAGE)
@@ -287,7 +298,7 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az extension add --name ml --yes --only-show-errors
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
           - task: AzureCLI@2
             displayName: 'Register AML environment (idempotent)'
@@ -399,7 +410,7 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az extension add --name ml --yes --only-show-errors
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
           - task: AzureCLI@2
             displayName: 'Set AML workspace defaults'
