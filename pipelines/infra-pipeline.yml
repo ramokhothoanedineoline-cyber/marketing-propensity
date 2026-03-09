@@ -2,12 +2,13 @@
 # infra-pipeline.yml — Azure DevOps: Infrastructure Deployment Pipeline
 #
 # SINGLE SELF-HOSTED AGENT NOTE:
-#   This repository uses one self-hosted agent in the "SelfHosted" pool.
-#   - trigger.batch: true prevents multiple simultaneous runs on one agent
-#   - Path filter (infra/**) ensures this pipeline only fires on infra changes,
-#     not on every commit, preventing unnecessary queue congestion.
+#   Auto-trigger is DISABLED on this pipeline.
+#   azure-pipelines.yml is the sole auto-triggered orchestrator; it includes
+#   an InfraDeploy stage that covers the same work.
+#   Running this pipeline automatically alongside the orchestrator would
+#   queue two simultaneous runs on the single self-hosted agent.
 #
-# Trigger : push to main (when infra/ files change) OR manual run
+# Trigger : manual only (for isolated infra operations)
 # Stages  : 1. Validate (Bicep what-if, runs on PRs too)
 #           2. Deploy   (only on merges to main)
 #
@@ -18,20 +19,10 @@
 #   AZURE_LOCATION             Azure region, e.g. eastus
 # =============================================================================
 
-trigger:
-  batch: true          # collapse concurrent commits — one run at a time
-  branches:
-    include: [main]
-  paths:
-    include: [infra/**]
-
-pr:
-  batch: true          # collapse concurrent PR updates — one run at a time
-  autoCancel: true     # cancel older queued PR runs when new commits arrive
-  branches:
-    include: [main]
-  paths:
-    include: [infra/**]
+# Auto-trigger disabled — main-pipeline.yml is the sole orchestrator.
+# Run this pipeline manually for isolated infra operations.
+trigger: none
+pr:     none
 
 pool:
   name: SelfHosted

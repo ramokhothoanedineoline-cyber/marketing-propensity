@@ -3,9 +3,10 @@
 #
 # SINGLE SELF-HOSTED AGENT NOTE:
 #   This repository uses one self-hosted agent in the "SelfHosted" pool.
-#   This pipeline runs on a fixed weekly schedule (Monday 06:00 UTC) or
-#   manually. No push trigger is set, so it never competes with other
-#   pipelines triggered by code commits.
+#   azure-pipelines.yml is the sole auto-triggered orchestrator and includes
+#   batch scoring as Stage 4. This pipeline runs on a fixed weekly schedule
+#   (Monday 06:00 UTC) or manually. No push trigger is set, so it never
+#   competes with the orchestrator pipeline triggered by code commits.
 #   always: false ensures the schedule does not fire if there are no new
 #   commits on main since the last run.
 #
