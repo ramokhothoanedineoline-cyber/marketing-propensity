@@ -2,7 +2,6 @@
 # Large folders that must not be uploaded with the src snapshot
 data/
 models/
-kubernetes/
 pipelines/
 infra/
 docs/

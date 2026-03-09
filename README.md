@@ -9,11 +9,12 @@ Infrastructure is provisioned with Bicep; model training and batch scoring are o
 
 ```
 Azure DevOps
-├── CI Pipeline          (azure-pipelines.yml)            — lint + smoke tests on every push
-├── Main Pipeline        (pipelines/main-pipeline.yml)    — validate → infra → Docker → AML job
-├── Infra Pipeline       (pipelines/infra-pipeline.yml)   — Bicep what-if + deploy
-├── Train Pipeline       (pipelines/train-pipeline.yml)   — register data → AML job → register model
-└── Batch Score Pipeline (pipelines/batch-score-pipeline.yml) — download model → score → upload results
+├── Main Pipeline        (pipelines/main-pipeline.yml)    ← AUTO-TRIGGERED on push to main/feature/*
+│     validate → docker build+push → infra check → infra deploy → AML job → batch scoring
+├── Infra Pipeline       (pipelines/infra-pipeline.yml)   — manual only (isolated infra ops)
+├── Train Pipeline       (pipelines/train-pipeline.yml)   — manual only
+├── Batch Score Pipeline (pipelines/batch-score-pipeline.yml) — manual + weekly schedule
+└── Fallback Pipeline    (azure-pipelines.yml)            — manual only (trigger: none)
 
 Azure Resources (ml-project-rg)
 ├── Azure ML Workspace       mktprop-dev-mlw          ← created by infra pipeline
@@ -43,15 +44,15 @@ infra/
   parameters.json         Default parameter values
 
 pipelines/
-  main-pipeline.yml           Consolidated: validate → infra → Docker → AML job
-  infra-pipeline.yml          Bicep validate + deploy
-  train-pipeline.yml          Register data → train → register model
-  batch-score-pipeline.yml    Download model → score CSV → upload predictions
+  main-pipeline.yml           Orchestrator: validate → docker → infra → AML job → batch score
+  infra-pipeline.yml          Bicep validate + deploy (manual)
+  train-pipeline.yml          Register data → train → register model (manual)
+  batch-score-pipeline.yml    Download model → score CSV → upload predictions (manual + scheduled)
 
 src/
   train.py                Standalone training script (Logistic Regression)
   score_batch.py          Batch scoring script
-  pipeline.py             AML SDK v2 pipeline orchestration
+  register_model.py       Register trained model in AML registry
 
 aml/
   environment.yml         AML environment definition (conda)
@@ -225,13 +226,13 @@ In Azure DevOps → Pipelines → **New pipeline** for each YAML file:
 
 | Pipeline name        | YAML path                                  | Trigger                  |
 |----------------------|--------------------------------------------|---------------------------|
-| `CI`                 | `azure-pipelines.yml`                      | auto (push)               |
-| `Main`               | `pipelines/main-pipeline.yml`              | auto (push to main/feature) |
-| `Infra`              | `pipelines/infra-pipeline.yml`             | auto (infra/* on main) + manual |
+| `Main`               | `pipelines/main-pipeline.yml`              | **auto** (push to main/feature/*) |
+| `Infra`              | `pipelines/infra-pipeline.yml`             | manual only               |
 | `Train`              | `pipelines/train-pipeline.yml`             | manual                    |
 | `BatchScore`         | `pipelines/batch-score-pipeline.yml`       | manual + weekly           |
+| `Fallback`           | `azure-pipelines.yml`                      | manual only               |
 
-> **Agent pool:** `Main` uses `vmImage: ubuntu-latest` (Microsoft-hosted). No self-hosted agent setup required for that pipeline.
+> **Single self-hosted agent:** only `Main` auto-triggers on push, preventing multiple pipelines from queuing simultaneously on the one agent.
 
 ---
 
@@ -353,29 +354,32 @@ az storage blob download \
 
 ### Step 11 — Run the AML SDK v2 pipeline (optional)
 
-For fully managed AML pipeline execution (model download + scoring entirely within AML compute):
+For a fully manual AML command job run outside of Azure DevOps:
 
 ```bash
 pip install azure-ai-ml azure-identity
 
-python src/pipeline.py \
-  --subscription_id <SUBSCRIPTION_ID> \
-  --resource_group  ml-project-rg \
-  --workspace_name  mktprop-dev-mlw \
-  --batch_input_path azureml://datastores/workspaceblobstore/paths/batch-input/batch_input.csv
+az ml job create \
+  --file            aml/job_train.yml \
+  --workspace-name  mktprop-dev-mlw \
+  --resource-group  ml-project-rg
 ```
 
 ---
 
 ## CI Pipeline
 
-Every push to `main`, `feature/*`, or `bugfix/*` triggers:
+Every push to `main`, `feature/*`, or `bugfix/*` triggers the **Main pipeline** (`pipelines/main-pipeline.yml`), which runs end-to-end:
 
-1. `pip install -r requirements.txt && pip install flake8`
-2. `flake8 src/` — code style check
-3. **Smoke test: train** — runs `src/train.py` end-to-end (~30 s)
-4. **Smoke test: batch score** — runs `src/score_batch.py` on the models output
-5. Publishes model artifacts as a pipeline artifact
+1. **Validate** — lint (`flake8 src/`), unit tests, project-structure check
+2. **DockerBuild** — build and tag ML training environment image
+3. **InfraCheck** — Bicep compile + what-if preview (safe, no deployment)
+4. **InfraDeploy** — incremental Bicep deploy (main branch only)
+5. **DockerPush** — push image to ACR (main branch only)
+6. **AMLJob** — submit training job, stream logs, register model
+7. **BatchScoring** — submit batch inference job, upload predictions
+
+All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pipeline.yml`, `azure-pipelines.yml`) have `trigger: none` and must be run manually.
 
 ---
 
@@ -412,9 +416,9 @@ These can be set instead of CLI arguments when calling Python scripts directly:
 
 | Variable | Used by | Description |
 |----------|---------|-------------|
-| `AZURE_SUBSCRIPTION_ID` | `pipeline.py`, `register_model.py` | Azure subscription GUID |
-| `AZURE_RESOURCE_GROUP` | `pipeline.py`, `register_model.py` | Resource group name |
-| `AML_WORKSPACE_NAME` | `pipeline.py`, `register_model.py` | AML Workspace name |
+| `AZURE_SUBSCRIPTION_ID` | `register_model.py` | Azure subscription GUID |
+| `AZURE_RESOURCE_GROUP` | `register_model.py` | Resource group name |
+| `AML_WORKSPACE_NAME` | `register_model.py` | AML Workspace name |
 | `AZURE_CLIENT_ID` | `register_model.py` | Service principal app ID |
 | `AZURE_CLIENT_SECRET` | `register_model.py` | Service principal password |
 | `AZURE_TENANT_ID` | `register_model.py` | Azure AD tenant ID |

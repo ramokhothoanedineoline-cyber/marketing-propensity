@@ -4,7 +4,7 @@
 # THIS IS THE ONLY PIPELINE THAT TRIGGERS AUTOMATICALLY.
 #
 # WHY SINGLE ORCHESTRATOR:
-#   This project uses one self-hosted agent in the "SelfHosted" pool.
+#   This project uses one self-hosted agent in the "self-hosted" pool.
 #   Running multiple pipelines simultaneously would queue concurrent jobs
 #   on that single agent and cause Azure DevOps queue congestion.
 #   By having only this pipeline auto-trigger, all work is serialised
@@ -91,7 +91,7 @@ variables:
 # =============================================================================
 stages:
   - stage: CodeQuality
-    displayName: 'Stage 1 — Code Quality & Smoke Tests'
+    displayName: 'Code Quality & Smoke Tests'
     jobs:
       - job: QualityChecks
         displayName: 'Lint and smoke tests'
@@ -129,7 +129,7 @@ stages:
 # Only runs on the main branch — PRs receive Stage 1 only.
 # =============================================================================
   - stage: Infrastructure
-    displayName: 'Stage 2 — Infrastructure Validation & Deployment'
+    displayName: 'Infrastructure Validation & Deployment'
     dependsOn: CodeQuality
     condition: >
       and(
@@ -142,7 +142,7 @@ stages:
         displayName: 'Bicep what-if + incremental deploy'
         steps:
           - task: AzureCLI@2
-            displayName: 'Bicep what-if preview'
+            displayName: 'Bicep Infrastructure Preview'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -156,7 +156,7 @@ stages:
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
                   --parameters     infra/parameters.json \
-                  --result-format  ResourceIdAndApiVersion
+                  --result-format  FullResourcePayloads
 
           - task: AzureCLI@2
             displayName: 'Deploy infra/main.bicep (incremental)'
@@ -198,7 +198,7 @@ stages:
 # in mktpropdevfq7lv6acr before the AML job is submitted.
 # =============================================================================
   - stage: ContainerBuild
-    displayName: 'Stage 3 — Container Build & Registry Push'
+    displayName: 'Container Build & Registry Push'
     dependsOn: Infrastructure
     condition: >
       and(
@@ -246,7 +246,7 @@ stages:
 # training job to mktprop-devcompute, stream logs, and register the model.
 # =============================================================================
   - stage: ModelTraining
-    displayName: 'Stage 4 — Model Training (Azure ML)'
+    displayName: 'Model Training (Azure ML)'
     dependsOn: ContainerBuild
     condition: >
       and(
@@ -369,7 +369,7 @@ stages:
 # predictions to the batch-predictions blob container.
 # =============================================================================
   - stage: BatchPrediction
-    displayName: 'Stage 5 — Batch Prediction Pipeline'
+    displayName: 'Batch Prediction Pipeline'
     dependsOn: ModelTraining
     condition: >
       and(
@@ -436,9 +436,17 @@ stages:
           - script: |
               echo "=== Running src/score_batch.py ==="
               mkdir -p outputs
+              # az ml model download places the artifact in models/<model-name>/
+              # Use find to locate the actual model.pkl regardless of subfolder depth.
+              MODEL_FILE=$(find models -name "model.pkl" -type f | head -1)
+              if [ -z "$MODEL_FILE" ]; then
+                echo "ERROR: model.pkl not found under models/ after download"
+                exit 1
+              fi
+              echo "Using model at: $MODEL_FILE"
               python src/score_batch.py \
                 --data_path   data/bank_marketing_data.csv \
-                --model_path  models/model.pkl \
+                --model_path  "$MODEL_FILE" \
                 --output_path outputs/predictions.csv
               echo "Scoring complete. Predictions at outputs/predictions.csv"
             displayName: 'Run src/score_batch.py'

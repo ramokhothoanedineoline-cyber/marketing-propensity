@@ -34,7 +34,6 @@ Thumbs.db
 # Infra / CI — not needed inside container
 infra/
 pipelines/
-kubernetes/
 aml/
 azure-pipelines.yml
 README.md

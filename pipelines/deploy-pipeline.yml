@@ -1,18 +1,14 @@
 # =============================================================================
-# deploy-pipeline.yml — Azure DevOps: Docker Build + AKS Deployment Pipeline
+# deploy-pipeline.yml — Azure DevOps: Docker Build & Registry Push Pipeline
 #
 # Trigger : manual
 # What it does:
 #   1. Build the Docker image for real-time inference (FastAPI)
 #   2. Push image to Azure Container Registry
-#   3. Deploy the new image to AKS (rolling update)
 #
 # PREREQUISITES — Variable Group "mlops-variables":
 #   AZURE_SERVICE_CONNECTION
-#   AZURE_RESOURCE_GROUP
 #   ACR_NAME              Azure Container Registry name (from infra output)
-#   AKS_CLUSTER_NAME      AKS cluster name (from infra output, deployAks=true)
-#   MODEL_VERSION         Version tag to embed in deployment (e.g. "1")
 # =============================================================================
 
 trigger: none
@@ -26,15 +22,6 @@ parameters:
     displayName: 'Docker image tag (default: pipeline Build ID)'
     type: string
     default: '$(Build.BuildId)'
-
-  - name: environment
-    displayName: 'Target environment'
-    type: string
-    default: 'dev'
-    values:
-      - dev
-      - staging
-      - prod
 
 variables:
   - group: mlops-variables
@@ -72,35 +59,3 @@ stages:
                 docker push $(IMAGE_REPO):latest
 
                 echo "Pushed: $(FULL_IMAGE)"
-
-  - stage: Deploy
-    displayName: 'Deploy to AKS (${{ parameters.environment }})'
-    dependsOn: Build
-    jobs:
-      - job: DeployAKS
-        displayName: 'Rolling deploy to ${{ parameters.environment }}'
-        steps:
-          - task: AzureCLI@2
-            displayName: 'Apply Kubernetes manifests'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: 'bash'
-              scriptLocation: 'inlineScript'
-              inlineScript: |
-                az aks get-credentials \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --name $(AKS_CLUSTER_NAME) \
-                  --overwrite-existing
-
-                # Substitute IMAGE_TAG and MODEL_VERSION into the manifest
-                sed \
-                  -e "s|\$(IMAGE_TAG)|$(IMAGE_TAG)|g" \
-                  -e "s|\$(MODEL_VERSION)|$(MODEL_VERSION)|g" \
-                  kubernetes/deployment.yaml | kubectl apply -f -
-
-                kubectl apply -f kubernetes/service.yaml
-
-                kubectl rollout status deployment/marketing-propensity \
-                  --timeout=300s
-
-                echo "Deployment successful: $(FULL_IMAGE)"
