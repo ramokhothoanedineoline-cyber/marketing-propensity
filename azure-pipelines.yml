@@ -192,12 +192,17 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az acr build \
-                  --registry mktpropdevfq7lv6acr \
-                  --image $(IMAGE_NAME):$(IMAGE_TAG) \
-                  --image $(IMAGE_NAME):latest \
-                  --file Dockerfile \
-                  .
+                ACR_TOKEN=$(az acr login --name mktpropdevfq7lv6acr --expose-token --output tsv --query accessToken)
+                sg docker -c "
+                  echo '$ACR_TOKEN' | docker login mktpropdevfq7lv6acr.azurecr.io \
+                    --username 00000000-0000-0000-0000-000000000000 --password-stdin && \
+                  docker build \
+                    --tag $(FULL_IMAGE) \
+                    --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
+                    --file Dockerfile . && \
+                  docker push $(FULL_IMAGE) && \
+                  docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
+                "
                 echo "Pushed: $(FULL_IMAGE)"
 
 # =============================================================================
