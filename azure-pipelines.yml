@@ -16,18 +16,17 @@
 #   pipelines/batch-score-pipeline.yml    — ad-hoc / scheduled scoring
 #
 # Stages (run sequentially — one agent slot throughout):
-#   1. CI           — lint, unit tests, project-structure check
-#   2. InfraDeploy  — Bicep what-if + incremental deploy + Docker build & push to ACR
-#                     (Docker image is the AML training environment — must be in ACR
-#                      before the AML job is submitted in Stage 3)
-#   3. AMLTrain     — register AML environment, submit training job, register model
-#   4. BatchScore   — submit AML batch scoring job, upload predictions to blob
+#   1. CodeQuality     — lint, smoke tests (every push + PR)
+#   2. Infrastructure  — Bicep what-if + incremental deploy (main branch only)
+#   3. ContainerBuild  — Docker build + push to ACR (main branch only)
+#   4. ModelTraining   — register env, submit AML job, register model (main only)
+#   5. BatchPrediction — download model, score batch, upload predictions (main only)
 #
-# trigger.batch: true — collapses concurrent pushes into one run so the agent
-#                       is never asked to queue more than one run at a time.
+# trigger.batch: true collapses concurrent pushes into one run so the agent
+# is never asked to queue more than one run at a time.
 #
-# Stages 2-4 run on main branch only (not on PRs / feature branches).
-# PRs receive Stage 1 (CI) + Bicep what-if only.
+# Stages 2-5 run on main branch only (not on PRs / feature branches).
+# PRs receive Stage 1 only.
 #
 # PREREQUISITES — Variable Group "mlops-variables":
 #   AZURE_SERVICE_CONNECTION   ADO service connection name
@@ -84,17 +83,16 @@ variables:
     value: $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)
 
 # =============================================================================
-# Stage 1: CI
-# Install dependencies, lint with flake8, run unit tests (if any), and
-# verify that all required project files are present.
-# Runs on every push and every PR.
+# Stage 1 — Code Quality & Smoke Tests
+# Install dependencies, lint with flake8, and smoke-test train + score scripts.
+# Runs on every push and every PR. Blocks all downstream stages on failure.
 # =============================================================================
 stages:
-  - stage: CI
-    displayName: 'Stage 1 — CI'
+  - stage: CodeQuality
+    displayName: 'Stage 1 — Code Quality & Smoke Tests'
     jobs:
-      - job: Validate
-        displayName: 'Lint, tests, structure check'
+      - job: QualityChecks
+        displayName: 'Lint and smoke tests'
         steps:
           - script: |
               pip install -q --upgrade pip
@@ -104,57 +102,46 @@ stages:
 
           - script: |
               flake8 src/ --max-line-length=120 --ignore=E501,W503
-            displayName: 'Lint (flake8)'
+            displayName: 'Lint — flake8 on src/'
             continueOnError: true
 
           - script: |
-              if [ -d tests/ ]; then
-                pip install -q pytest
-                pytest tests/ -v --tb=short
-              else
-                echo "No tests/ directory found — skipping unit tests."
-              fi
-            displayName: 'Unit tests'
+              echo "=== Smoke test: src/train.py ==="
+              python src/train.py \
+                --data_path  data/bank_marketing_data.csv \
+                --output_dir models
+              echo "Smoke test train.py passed."
+            displayName: 'Smoke test — train.py'
 
           - script: |
-              echo "Verifying required project files..."
-              MISSING=0
-              for f in \
-                src/train.py \
-                src/score_batch.py \
-                requirements.txt \
-                Dockerfile \
-                aml/job_train.yml \
-                aml/environment.yml \
-                infra/main.bicep \
-                infra/parameters.json; do
-                if [ -f "$f" ]; then
-                  echo "  OK: $f"
-                else
-                  echo "  MISSING: $f"
-                  MISSING=1
-                fi
-              done
-              exit $MISSING
-            displayName: 'Verify project structure'
+              echo "=== Smoke test: src/score_batch.py ==="
+              python src/score_batch.py \
+                --data_path   data/bank_marketing_data.csv \
+                --model_path  models/model.pkl \
+                --output_path outputs/predictions.csv
+              echo "Smoke test score_batch.py passed."
+            displayName: 'Smoke test — score_batch.py'
 
 # =============================================================================
-# Stage 2: Infra Deploy
-# Step A (every push/PR): Bicep compile + what-if preview — read-only, safe.
-# Step B (main branch only): Incremental Bicep deployment.
-# Step C (main branch only): Docker build and push to ACR.
-#   The Docker image IS the AML training environment. It must exist in ACR
-#   before the AML environment is registered in Stage 3.
+# Stage 2 — Infrastructure Validation & Deployment
+# Run a Bicep what-if preview (no changes), then perform an incremental deploy.
+# Only runs on the main branch — PRs receive Stage 1 only.
 # =============================================================================
-  - stage: InfraDeploy
-    displayName: 'Stage 2 — Infra Deploy + Docker Push'
-    dependsOn: CI
+  - stage: Infrastructure
+    displayName: 'Stage 2 — Infrastructure Validation & Deployment'
+    dependsOn: CodeQuality
+    condition: >
+      and(
+        succeeded('CodeQuality'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
     jobs:
-      - job: Deploy
-        displayName: 'Bicep deploy + Docker build & push'
+      - job: BicepDeploy
+        displayName: 'Bicep what-if + incremental deploy'
         steps:
           - task: AzureCLI@2
-            displayName: 'Bicep compile + what-if preview'
+            displayName: 'Bicep what-if preview'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -171,13 +158,7 @@ stages:
                   --result-format  ResourceIdAndApiVersion
 
           - task: AzureCLI@2
-            displayName: 'Deploy Bicep (main branch only)'
-            condition: >
-              and(
-                succeeded(),
-                eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-                ne(variables['Build.Reason'], 'PullRequest')
-              )
+            displayName: 'Deploy infra/main.bicep (incremental)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -199,7 +180,7 @@ stages:
                   SKIP_RBAC="skipRoleAssignments=false"
                 fi
 
-                echo "=== Deploying infra/main.bicep ==="
+                echo "=== Deploying infra/main.bicep to ml-project-rg ==="
                 az deployment group create \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
@@ -209,14 +190,27 @@ stages:
                   --output         tsv
                 echo "Infrastructure deployment complete."
 
+# =============================================================================
+# Stage 3 — Container Build & Registry Push
+# Build the Docker training environment image and push it to ACR.
+# The image is referenced by the AML environment in Stage 4 — it must exist
+# in mktpropdevfq7lv6acr before the AML job is submitted.
+# =============================================================================
+  - stage: ContainerBuild
+    displayName: 'Stage 3 — Container Build & Registry Push'
+    dependsOn: Infrastructure
+    condition: >
+      and(
+        succeeded('Infrastructure'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: DockerBuildPush
+        displayName: 'Build and push Docker image to mktpropdevfq7lv6acr'
+        steps:
           - task: AzureCLI@2
-            displayName: 'Build and push Docker image to ACR (main branch only)'
-            condition: >
-              and(
-                succeeded(),
-                eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-                ne(variables['Build.Reason'], 'PullRequest')
-              )
+            displayName: 'Build Docker image'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -228,26 +222,34 @@ stages:
                   --tag $(FULL_IMAGE) \
                   --tag $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest \
                   .
+                echo "Build complete: $(FULL_IMAGE)"
 
-                echo "=== Pushing to ACR ==="
+          - task: AzureCLI@2
+            displayName: 'Push Docker image to ACR (mktpropdevfq7lv6acr)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Authenticating to mktpropdevfq7lv6acr ==="
                 az acr login --name mktpropdevfq7lv6acr
+
+                echo "=== Pushing $(FULL_IMAGE) ==="
                 docker push $(FULL_IMAGE)
                 docker push $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):latest
                 echo "Image pushed: $(FULL_IMAGE)"
 
 # =============================================================================
-# Stage 3: AML Training
-# Register the AML conda environment (which references the Docker image pushed
-# in Stage 2), submit the training job to mktprop-devcompute, stream logs,
-# and register the trained model in the AML Model Registry.
-# Runs on main branch only.
+# Stage 4 — Model Training (Azure ML)
+# Register the AML environment, register the training dataset, submit the
+# training job to mktprop-devcompute, stream logs, and register the model.
 # =============================================================================
-  - stage: AMLTrain
-    displayName: 'Stage 3 — AML Training'
-    dependsOn: InfraDeploy
+  - stage: ModelTraining
+    displayName: 'Stage 4 — Model Training (Azure ML)'
+    dependsOn: ContainerBuild
     condition: >
       and(
-        succeeded('InfraDeploy'),
+        succeeded('ContainerBuild'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -266,6 +268,23 @@ stages:
                 az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
           - task: AzureCLI@2
+            displayName: 'Register training dataset in AML'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Uploading training data to AML datastore ==="
+                az ml data create \
+                  --name           bank-marketing-data \
+                  --version        $(Build.BuildId) \
+                  --path           data/bank_marketing_data.csv \
+                  --type           uri_file \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Dataset version already registered."
+
+          - task: AzureCLI@2
             displayName: 'Register AML environment (idempotent)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
@@ -279,7 +298,7 @@ stages:
                   --only-show-errors || echo "Environment already at latest version."
 
           - task: AzureCLI@2
-            displayName: 'Submit training job and stream logs'
+            displayName: 'Submit training job to mktprop-devcompute'
             name: AMLJobStep
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
@@ -296,6 +315,7 @@ stages:
                 echo "Submitted AML job: $JOB_NAME"
                 echo "##vso[task.setvariable variable=JOB_NAME;isOutput=true]$JOB_NAME"
 
+                echo "=== Streaming job logs (compute: mktprop-devcompute) ==="
                 az ml job stream \
                   --name           $JOB_NAME \
                   --workspace-name $(AML_WORKSPACE_NAME) \
@@ -341,24 +361,22 @@ stages:
                 echo "Model 'marketing-propensity-model' registered (version: $MODEL_VERSION)."
 
 # =============================================================================
-# Stage 4: Batch Scoring
-# Upload a sample batch input to blob storage if not already present, submit
-# the AML batch scoring job, stream logs, and confirm predictions are written
-# to the batch-predictions blob container.
-# Runs on main branch only.
+# Stage 5 — Batch Prediction Pipeline
+# Download the latest registered model, run src/score_batch.py, and upload
+# predictions to the batch-predictions blob container.
 # =============================================================================
-  - stage: BatchScore
-    displayName: 'Stage 4 — Batch Scoring'
-    dependsOn: AMLTrain
+  - stage: BatchPrediction
+    displayName: 'Stage 5 — Batch Prediction Pipeline'
+    dependsOn: ModelTraining
     condition: >
       and(
-        succeeded('AMLTrain'),
+        succeeded('ModelTraining'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
     jobs:
       - job: RunBatchScore
-        displayName: 'Submit batch scoring job -> predictions to blob'
+        displayName: 'Download model, score batch, upload predictions'
         timeoutInMinutes: 120
         steps:
           - task: AzureCLI@2
@@ -369,6 +387,22 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Download latest registered model'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Downloading latest marketing-propensity-model ==="
+                mkdir -p models
+                az ml model download \
+                  --name           marketing-propensity-model \
+                  --download-path  models \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+                echo "Model downloaded to models/"
 
           - task: AzureCLI@2
             displayName: 'Ensure batch input data exists in blob'
@@ -385,7 +419,7 @@ stages:
                   --query          exists -o tsv)
 
                 if [ "$BLOB_EXISTS" = "false" ]; then
-                  echo "batch_input.csv not found — uploading data/bank_marketing_data.csv as sample input"
+                  echo "batch_input.csv not found — uploading data/bank_marketing_data.csv"
                   az storage blob upload \
                     --account-name   $(STORAGE_ACCOUNT_NAME) \
                     --container-name batch-input \
@@ -393,48 +427,31 @@ stages:
                     --file           data/bank_marketing_data.csv \
                     --auth-mode      login
                 else
-                  echo "batch_input.csv already present in batch-input container."
+                  echo "batch_input.csv already present."
                 fi
 
+          - script: |
+              echo "=== Running src/score_batch.py ==="
+              mkdir -p outputs
+              python src/score_batch.py \
+                --data_path   data/bank_marketing_data.csv \
+                --model_path  models/model.pkl \
+                --output_path outputs/predictions.csv
+              echo "Scoring complete. Predictions at outputs/predictions.csv"
+            displayName: 'Run src/score_batch.py'
+
           - task: AzureCLI@2
-            displayName: 'Submit AML batch scoring job'
+            displayName: 'Upload predictions to batch-predictions container'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                SCORE_JOB=$(az ml job create \
-                  --file            aml/batch_scoring.yml \
-                  --workspace-name  $(AML_WORKSPACE_NAME) \
-                  --resource-group  $(AZURE_RESOURCE_GROUP) \
-                  --query           name \
-                  --output          tsv)
-
-                echo "Submitted batch scoring job: $SCORE_JOB"
-
-                az ml job stream \
-                  --name           $SCORE_JOB \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP)
-
-                STATUS=$(az ml job show \
-                  --name           $SCORE_JOB \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --query          status \
-                  --output         tsv)
-
-                echo "Batch scoring job status: $STATUS"
-                if [ "$STATUS" != "Completed" ]; then
-                  echo "ERROR: Batch scoring job failed (status: $STATUS)"
-                  exit 1
-                fi
-                echo "Batch scoring complete. Predictions in batch-predictions container in $(STORAGE_ACCOUNT_NAME)."
-
-          - task: PublishPipelineArtifact@1
-            displayName: 'Publish batch scoring job spec'
-            condition: succeededOrFailed()
-            inputs:
-              targetPath:      aml/batch_scoring.yml
-              artifact:        batch-scoring-job-spec
-              publishLocation: pipeline
+                echo "=== Uploading predictions to batch-predictions container ==="
+                az storage blob upload \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-predictions \
+                  --name           predictions_$(Build.BuildId).csv \
+                  --file           outputs/predictions.csv \
+                  --auth-mode      login
+                echo "Predictions uploaded: predictions_$(Build.BuildId).csv"
