@@ -193,24 +193,26 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 set -e
+
                 ACR_NAME=mktpropdevfq7lv6acr
                 IMG=mktprop-ml
                 TAG=$(Build.BuildId)
 
-                echo "=== Getting ACR token ==="
-                TOKEN=$(az acr login --name $ACR_NAME --expose-token --output tsv --query accessToken)
-
                 echo "=== Logging into ACR ==="
-                echo "$TOKEN" | docker login "$ACR_NAME.azurecr.io" \
-                  --username 00000000-0000-0000-0000-000000000000 --password-stdin
+                az acr login --name $ACR_NAME
 
-                echo "=== Building image ==="
-                docker build -t "$ACR_NAME.azurecr.io/$IMG:$TAG" -t "$ACR_NAME.azurecr.io/$IMG:latest" -f Dockerfile .
+                echo "=== Building Docker image ==="
+                docker build \
+                  -t "$ACR_NAME.azurecr.io/$IMG:$TAG" \
+                  -t "$ACR_NAME.azurecr.io/$IMG:latest" \
+                  -f Dockerfile .
 
                 echo "=== Pushing image ==="
                 docker push "$ACR_NAME.azurecr.io/$IMG:$TAG"
                 docker push "$ACR_NAME.azurecr.io/$IMG:latest"
-                echo "Pushed: $ACR_NAME.azurecr.io/$IMG:$TAG"
+
+                echo "Image pushed:"
+                echo "$ACR_NAME.azurecr.io/$IMG:$TAG"
 
 # =============================================================================
 # Stage 4 — Model Training (Azure ML)
