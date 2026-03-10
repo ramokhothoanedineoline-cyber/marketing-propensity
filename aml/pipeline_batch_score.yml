@@ -82,7 +82,7 @@ jobs:
     command: >
       python score_batch.py
       --data_path   ${{inputs.scoring_data}}
-      --model_path  ${{inputs.registered_model}}/model.pkl
+      --model_path  ${{inputs.registered_model}}
       --output_path ${{outputs.predictions}}/predictions.csv
 
     environment: azureml:marketing-propensity-env@latest
