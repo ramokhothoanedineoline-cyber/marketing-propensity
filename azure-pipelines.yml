@@ -386,7 +386,7 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
-            displayName: 'Submit AML batch scoring job (streams logs until complete)'
+            displayName: 'Submit AML batch scoring job'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -394,10 +394,11 @@ stages:
               inlineScript: |
                 set -e
                 echo "=== Submitting aml/pipeline_batch_score.yml to Azure ML ==="
-                az ml job create \
+                JOB_NAME=$(az ml job create \
                   --file           aml/pipeline_batch_score.yml \
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --stream \
-                  --only-show-errors
-                echo "=== AML batch scoring pipeline complete. Predictions written to batch-predictions container. ==="
+                  --query          name -o tsv \
+                  --only-show-errors)
+                echo "Job submitted: $JOB_NAME"
+                echo "Monitor at: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(AZURE_SUBSCRIPTION_ID)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"

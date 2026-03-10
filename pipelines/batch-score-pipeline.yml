@@ -150,8 +150,7 @@ stages:
                 fi
 
           - task: AzureCLI@2
-            displayName: 'Submit AML batch scoring job (streams logs until complete)'
-            name: AMLJob
+            displayName: 'Submit AML batch scoring job'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -166,42 +165,4 @@ stages:
                   --query          name -o tsv \
                   --only-show-errors)
                 echo "Job submitted: $JOB_NAME"
-                echo "Streaming logs..."
-                az ml job stream \
-                  --name           "$JOB_NAME" \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP)
-                echo "##vso[task.setvariable variable=AML_JOB_NAME]$JOB_NAME"
-
-          - task: AzureCLI@2
-            displayName: 'Download predictions from batch-predictions blob'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                mkdir -p predictions
-                RUN_DATE=$(date -u +%Y-%m-%d)
-                # The AML job writes to the root of batch_predictions_store;
-                # download any predictions.csv present (most recent by name sort).
-                BLOB=$(az storage blob list \
-                  --account-name   $(STORAGE_ACCOUNT_NAME) \
-                  --container-name batch-predictions \
-                  --query          "[-1].name" -o tsv \
-                  --auth-mode      login)
-                echo "Downloading predictions blob: $BLOB"
-                az storage blob download \
-                  --account-name   $(STORAGE_ACCOUNT_NAME) \
-                  --container-name batch-predictions \
-                  --name           "$BLOB" \
-                  --file           predictions/predictions.csv \
-                  --auth-mode      login
-                echo "Downloaded to predictions/predictions.csv"
-
-          - task: PublishPipelineArtifact@1
-            displayName: 'Publish predictions as pipeline artefact'
-            condition: succeededOrFailed()
-            inputs:
-              targetPath:      predictions
-              artifact:        batch-predictions
-              publishLocation: pipeline
+                echo "Monitor at: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(AZURE_SUBSCRIPTION_ID)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"
