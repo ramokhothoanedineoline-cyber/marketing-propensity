@@ -1,4 +1,4 @@
-# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: grant AcrPush to workspace identity + sync-keys]
+# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: validate ACR access instead of role assignment noise]
 # All other pipelines (infra, train, batch-score, deploy) are manual only.
 #
 # Stages (sequential, single self-hosted agent):
@@ -263,21 +263,19 @@ stages:
                   --only-show-errors || echo "Dataset version already registered."
 
           - task: AzureCLI@2
-            displayName: 'Sync AML workspace ACR keys'
+            displayName: 'Validate ACR access'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # AML workspace identity (system-assigned) requires AcrPull + AcrPush on the
-                # workspace-linked ACR. AcrPull lets compute pull environment images; AcrPush
-                # lets AML build and cache new conda environment images into the registry.
-                # These roles are assigned manually (pipeline SP lacks roleAssignments/write).
-                # sync-keys ensures the workspace picks up the latest ACR credentials.
-                az ml workspace sync-keys \
-                  --name            $(AML_WORKSPACE_NAME) \
-                  --resource-group  $(AZURE_RESOURCE_GROUP)
-                echo "Workspace ACR keys synced."
+                # AML workspace identity requires AcrPull + AcrPush on the linked ACR.
+                # Roles are pre-assigned manually — this step just confirms the SP can
+                # reach the registry before submitting the training job.
+                az acr repository list \
+                  --name   mktpropdevfq7lv6acr \
+                  --output table
+                echo "ACR access confirmed."
 
           - task: AzureCLI@2
             displayName: 'Register AML environment (idempotent)'
