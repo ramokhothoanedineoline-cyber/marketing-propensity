@@ -13,10 +13,11 @@ Usage:
 
 import argparse
 import os
-import pickle
 import sys
 from pathlib import Path
 from typing import List
+
+import joblib
 
 import numpy as np
 import pandas as pd
@@ -35,14 +36,18 @@ FEATURE_COLS = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
 def load_model(model_path: str):
-    """Load the pickled sklearn pipeline."""
+    """Load the sklearn pipeline from a local path or an Azure ML mounted model path.
+
+    Accepts any file path — pass either:
+      - a local path: models/model.pkl
+      - a path from ``az ml model download``: models/marketing-propensity/model.pkl
+    """
     path = Path(model_path)
     if not path.exists():
         print(f"Model not found at {model_path}. Train first with: python src/train.py",
               file=sys.stderr)
         sys.exit(1)
-    with open(path, "rb") as f:
-        return pickle.load(f)
+    return joblib.load(path)
 
 
 def load_data(data_path: str) -> pd.DataFrame:

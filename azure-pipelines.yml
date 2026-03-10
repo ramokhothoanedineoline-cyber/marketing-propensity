@@ -1,11 +1,11 @@
-# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: add test suite — 39 tests]
+# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: architecture change — local train + AML register]
 # All other pipelines (infra, train, batch-score, deploy) are manual only.
 #
 # Stages (sequential, single self-hosted agent):
 #   1. Code Quality & Smoke Tests              — every push + PR
 #   2. Infrastructure Validation & Deployment  — main branch only
 #   3. Container Build & Registry Push         — main branch only
-#   4. Model Training (Azure ML)               — main branch only
+#   4. Register Model in Azure ML              — main branch only
 #   5. Batch Prediction Pipeline               — main branch only
 #
 # Requires variable group: mlops-variables
@@ -172,9 +172,8 @@ stages:
 
 # =============================================================================
 # Stage 3 — Container Build & Registry Push
-# Build the Docker training environment image and push it to ACR.
-# The image is referenced by the AML environment in Stage 4 — it must exist
-# in $(ACR_NAME) before the AML job is submitted.
+# Build the Docker scoring environment image and push it to ACR.
+# The image is available for any AML batch scoring jobs that reference it.
 # =============================================================================
   - stage: ContainerBuild
     displayName: 'Container Build & Registry Push'
@@ -211,26 +210,23 @@ stages:
                 echo "$(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)"
 
 # =============================================================================
-# Stage 4 — Model Training (Azure ML)
-# Register the AML environment, register the training dataset, submit the
-# training job to mktprop-devcompute, stream logs, and register the model.
+# Stage 4 — Register Model in Azure ML
+# Verify that models/model.pkl exists (produced by local training), then
+# register it in the Azure ML model registry. Training is done locally via
+# train.py — Azure ML is used only for model registration and batch scoring.
 # =============================================================================
-  - stage: ModelTraining
-    displayName: 'Model Training (Azure ML)'
-    dependsOn:
-      - Infrastructure
-      - ContainerBuild
+  - stage: RegisterModel
+    displayName: 'Register Model in Azure ML'
+    dependsOn: Infrastructure
     condition: >
       and(
         succeeded('Infrastructure'),
-        in(dependencies.ContainerBuild.result, 'Succeeded', 'SucceededWithIssues', 'Skipped', 'Failed'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
     jobs:
-      - job: TrainModel
-        displayName: 'Submit AML training job + register model'
-        timeoutInMinutes: 95   # 90 min task timeout + 5 min buffer for model registration
+      - job: RegisterModelJob
+        displayName: 'Register trained model in Azure ML'
         steps:
           - task: AzureCLI@2
             displayName: 'Install Azure ML CLI extension'
@@ -241,141 +237,37 @@ stages:
               inlineScript: |
                 az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
-          - task: AzureCLI@2
-            displayName: 'Register training dataset in AML'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                echo "=== Uploading training data to AML datastore ==="
-                az ml data create \
-                  --name           bank-marketing-data \
-                  --version        $(Build.BuildId) \
-                  --path           data/bank_marketing_data.csv \
-                  --type           uri_file \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --only-show-errors || echo "Dataset version already registered."
+          - script: |
+              if [ ! -f models/model.pkl ]; then
+                echo "##[error]models/model.pkl not found. Run train.py locally and commit the artifact."
+                exit 1
+              fi
+              echo "models/model.pkl found ($(du -sh models/model.pkl | cut -f1))."
+            displayName: 'Verify models/model.pkl exists'
 
           - task: AzureCLI@2
-            displayName: 'Validate ACR access'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                # AML workspace identity requires AcrPull + AcrPush on the linked ACR.
-                # Roles are pre-assigned manually — this step just confirms the SP can
-                # reach the registry before submitting the training job.
-                az acr repository list \
-                  --name   $(ACR_NAME) \
-                  --output table
-                echo "ACR access confirmed."
-
-          - task: AzureCLI@2
-            displayName: 'Register AML environment (idempotent)'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                az ml environment create \
-                  --file           aml/environment.yml \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --only-show-errors || echo "Environment already at latest version."
-
-          - task: AzureCLI@2
-            displayName: 'Submit training job to mktprop-devcompute'
-            name: AMLJobStep
-            timeoutInMinutes: 90   # AML compute runs independently; fail fast if it hangs
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                JOB_NAME=$(az ml job create \
-                  --file            aml/job_train.yml \
-                  --workspace-name  $(AML_WORKSPACE_NAME) \
-                  --resource-group  $(AZURE_RESOURCE_GROUP) \
-                  --query           name \
-                  --output          tsv)
-
-                echo "Submitted AML job: $JOB_NAME"
-                echo "##vso[task.setvariable variable=JOB_NAME;isOutput=true]$JOB_NAME"
-
-                # Stream logs — AML compute does the heavy work; agent just tails output.
-                # timeoutInMinutes above caps how long the agent waits.
-                az ml job stream \
-                  --name           $JOB_NAME \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP)
-
-                STATUS=$(az ml job show \
-                  --name           $JOB_NAME \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --query          status \
-                  --output         tsv)
-
-                echo "Final job status: $STATUS"
-                if [ "$STATUS" != "Completed" ]; then
-                  echo "##[error]AML job did not complete (status: $STATUS)"
-                  echo ""
-                  echo "=== Job details ==="
-                  az ml job show \
-                    --name           $JOB_NAME \
-                    --workspace-name $(AML_WORKSPACE_NAME) \
-                    --resource-group $(AZURE_RESOURCE_GROUP) \
-                    --output         table
-
-                  echo ""
-                  echo "=== Error logs ==="
-                  az ml job download \
-                    --name           $JOB_NAME \
-                    --download-path  ./job_logs \
-                    --workspace-name $(AML_WORKSPACE_NAME) \
-                    --resource-group $(AZURE_RESOURCE_GROUP) \
-                    --only-show-errors 2>/dev/null || true
-
-                  # Print driver log and any error files if present
-                  for f in $(find ./job_logs -type f \( -name "*.txt" -o -name "*.log" \) 2>/dev/null | head -10); do
-                    echo ""
-                    echo "--- $f ---"
-                    cat "$f"
-                  done
-
-                  echo ""
-                  echo "Job URL: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(az account show --query id -o tsv)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"
-                  exit 1
-                fi
-                echo "AML training job completed successfully."
-
-          - task: AzureCLI@2
-            displayName: 'Register trained model in AML registry'
+            displayName: 'Register trained model in Azure ML'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
                 az ml model create \
-                  --name           marketing-propensity-model \
-                  --path           "azureml://jobs/$(AMLJobStep.JOB_NAME)/outputs/model_output" \
+                  --name           marketing-propensity \
+                  --path           models/model.pkl \
                   --type           custom_model \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
                   --tags \
-                      training_job="$(AMLJobStep.JOB_NAME)" \
                       build_id="$(Build.BuildId)" \
                   --only-show-errors
 
                 MODEL_VERSION=$(az ml model list \
-                  --name           marketing-propensity-model \
+                  --name           marketing-propensity \
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --query          "[0].version" -o tsv)
-                echo "Model 'marketing-propensity-model' registered (version: $MODEL_VERSION)."
+                echo "Model 'marketing-propensity' registered (version: $MODEL_VERSION)." 
 
 # =============================================================================
 # Stage 5 — Batch Prediction Pipeline
@@ -384,10 +276,10 @@ stages:
 # =============================================================================
   - stage: BatchPrediction
     displayName: 'Batch Prediction Pipeline'
-    dependsOn: ModelTraining
+    dependsOn: RegisterModel
     condition: >
       and(
-        succeeded('ModelTraining'),
+        succeeded('RegisterModel'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -412,10 +304,10 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                echo "=== Downloading latest marketing-propensity-model ==="
+                echo "=== Downloading latest marketing-propensity ==="
                 mkdir -p models
                 az ml model download \
-                  --name           marketing-propensity-model \
+                  --name           marketing-propensity \
                   --download-path  models \
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP)
