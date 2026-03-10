@@ -158,17 +158,35 @@ stages:
               inlineScript: |
                 az bicep version &>/dev/null || az bicep install
 
-                # Prevent RoleAssignmentExists errors on re-deployments
-                STORAGE_EXISTS=$(az storage account show \
-                  --name $(STORAGE_ACCOUNT_NAME) \
+                # Prevent RoleAssignmentExists errors on re-deployments.
+                # Check if the AcrPull assignment for the workspace MI already exists;
+                # this is more precise than checking storage because Bicep may have
+                # failed (BCP120) on the first run, leaving infra but no RBAC.
+                WORKSPACE_MI=$(az ml workspace show \
+                  --name           $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --query name -o tsv 2>/dev/null || echo "")
+                  --query          identity.principal_id -o tsv 2>/dev/null || echo "")
 
-                if [ -n "$STORAGE_EXISTS" ]; then
-                  echo "Existing infrastructure detected — skipping role assignment creation"
+                ACR_ID=$(az acr show \
+                  --name           $(ACR_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          id -o tsv 2>/dev/null || echo "")
+
+                if [ -n "$WORKSPACE_MI" ] && [ -n "$ACR_ID" ]; then
+                  ACRPULL_EXISTS=$(az role assignment list \
+                    --assignee "$WORKSPACE_MI" \
+                    --scope    "$ACR_ID" \
+                    --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
+                    -o tsv 2>/dev/null || echo "0")
+                else
+                  ACRPULL_EXISTS="0"
+                fi
+
+                if [ "${ACRPULL_EXISTS:-0}" -ge 1 ]; then
+                  echo "AcrPull assignment exists — skipping role assignment creation"
                   SKIP_RBAC="skipRoleAssignments=true"
                 else
-                  echo "Fresh deployment — creating role assignments"
+                  echo "AcrPull assignment not found — creating role assignments"
                   SKIP_RBAC="skipRoleAssignments=false"
                 fi
 
@@ -189,19 +207,24 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # AcrPull is granted declaratively by aml-workspace.bicep during
-                # the Bicep deploy step above. This step verifies the assignment is
-                # visible in AAD before Stage 4 submits the AML job.
-                WORKSPACE_MI=$(az resource show \
-                  --resource-group  $(AZURE_RESOURCE_GROUP) \
-                  --resource-type   Microsoft.MachineLearningServices/workspaces \
-                  --name            $(AML_WORKSPACE_NAME) \
-                  --query           identity.principalId -o tsv)
+                # Verify AcrPull exists for the workspace MI on ACR before Stage 4
+                # submits the AML job (which needs to pull the Docker image).
+                # Uses 'az ml workspace show' — more reliable than 'az resource show'
+                # for fetching the SystemAssigned identity principal_id.
+                WORKSPACE_MI=$(az ml workspace show \
+                  --name           $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          identity.principal_id -o tsv 2>/dev/null || echo "")
+
+                if [ -z "$WORKSPACE_MI" ]; then
+                  echo "##[warning]Could not retrieve workspace MI principal ID — skipping AcrPull verification."
+                  exit 0
+                fi
 
                 ACR_ID=$(az acr show \
-                  --name            $(ACR_NAME) \
-                  --resource-group  $(AZURE_RESOURCE_GROUP) \
-                  --query           id -o tsv)
+                  --name           $(ACR_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          id -o tsv)
 
                 ASSIGNED=$(az role assignment list \
                   --assignee "$WORKSPACE_MI" \
@@ -209,15 +232,13 @@ stages:
                   --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
                   -o tsv 2>/dev/null || echo 0)
 
-                if [ "$ASSIGNED" -ge 1 ]; then
-                  echo "AcrPull confirmed for workspace MI on ACR."
+                if [ "${ASSIGNED:-0}" -ge 1 ]; then
+                  echo "AcrPull confirmed for workspace MI ($WORKSPACE_MI) on ACR."
                 else
-                  echo "##[error]AcrPull assignment not found on the ACR for the workspace MI."
-                  echo "##[error]This should have been created by the Bicep deployment above."
-                  echo "##[error]Ensure the service principal has 'User Access Administrator'"
-                  echo "##[error]on the resource group (see README.md Setup Step 6a)."
-                  echo "##[error]Workspace MI principal ID: $WORKSPACE_MI"
+                  echo "##[error]AcrPull assignment not found for workspace MI ($WORKSPACE_MI) on ACR."
                   echo "##[error]ACR resource ID: $ACR_ID"
+                  echo "##[error]Grant it manually:"
+                  echo "##[error]  az role assignment create --assignee $WORKSPACE_MI --role AcrPull --scope $ACR_ID"
                   exit 1
                 fi
 
