@@ -1,12 +1,11 @@
-# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: architecture change — local train + AML register]
+# azure-pipelines.yml — The ONLY auto-triggered pipeline.
 # All other pipelines (infra, train, batch-score, deploy) are manual only.
 #
 # Stages (sequential, single self-hosted agent):
 #   1. Code Quality & Smoke Tests              — every push + PR
 #   2. Infrastructure Validation & Deployment  — main branch only
-#   3. Container Build & Registry Push         — main branch only
-#   4. Register Model in Azure ML              — main branch only
-#   5. Batch Prediction Pipeline               — main branch only
+#   3. Register Model in Azure ML              — main branch only
+#   4. Batch Prediction Pipeline               — main branch only
 #
 # Requires variable group: mlops-variables
 
@@ -49,14 +48,10 @@ pool:
 
 variables:
   - group: mlops-variables
-  - name: ACR_LOGIN_SERVER
-    value: $(ACR_NAME).azurecr.io
   - name: IMAGE_NAME
     value: mktprop-ml
   - name: IMAGE_TAG
     value: $(Build.BuildId)
-  - name: FULL_IMAGE
-    value: $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)
 
 
 # =============================================================================
@@ -171,46 +166,7 @@ stages:
                 echo "Infrastructure deployment complete."
 
 # =============================================================================
-# Stage 3 — Container Build & Registry Push
-# Build the Docker scoring environment image and push it to ACR.
-# The image is available for any AML batch scoring jobs that reference it.
-# =============================================================================
-  - stage: ContainerBuild
-    displayName: 'Container Build & Registry Push'
-    dependsOn: Infrastructure
-    condition: >
-      and(
-        succeeded('Infrastructure'),
-        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-        ne(variables['Build.Reason'], 'PullRequest')
-      )
-    jobs:
-      - job: DockerBuildPush
-        displayName: 'Build and push Docker image to $(ACR_NAME)'
-        steps:
-          - task: AzureCLI@2
-            displayName: 'Build and push training image (az acr build)'
-            continueOnError: true
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                set -e
-
-                echo "=== Building and pushing image via ACR build ==="
-                az acr build \
-                  --registry  $(ACR_NAME) \
-                  --image     "$(IMAGE_NAME):$(IMAGE_TAG)" \
-                  --image     "$(IMAGE_NAME):latest" \
-                  --file      Dockerfile \
-                  .
-
-                echo "Image built and pushed:"
-                echo "$(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)"
-
-# =============================================================================
-# Stage 4 — Register Model in Azure ML
+# Stage 3 — Register Model in Azure ML
 # Verify that models/model.pkl exists (produced by local training), then
 # register it in the Azure ML model registry. Training is done locally via
 # train.py — Azure ML is used only for model registration and batch scoring.
@@ -270,7 +226,7 @@ stages:
                 echo "Model 'marketing-propensity' registered (version: $MODEL_VERSION)." 
 
 # =============================================================================
-# Stage 5 — Batch Prediction Pipeline
+# Stage 4 — Batch Prediction Pipeline
 # Download the latest registered model, run src/score_batch.py, and upload
 # predictions to the batch-predictions blob container.
 # =============================================================================

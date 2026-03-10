@@ -3,8 +3,9 @@
 #
 # Trigger : manual
 # What it does:
-#   1. Build the Docker image for real-time inference (FastAPI)
-#   2. Push image to Azure Container Registry
+#   Build the batch scoring Docker image and push it to Azure Container Registry.
+#   This image packages the batch scoring environment (score_batch.py + deps).
+#   It does NOT run a real-time API or FastAPI server.
 #
 # PREREQUISITES — Variable Group "mlops-variables":
 #   AZURE_SERVICE_CONNECTION

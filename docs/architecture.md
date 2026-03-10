@@ -61,8 +61,8 @@ Four containers serve distinct pipeline stages:
 | `models` | Serialised `model.pkl` artefacts (backup; registry is authoritative) |
 
 ### Azure Container Registry
-Stores Docker images for the FastAPI real-time scoring service. The
-Managed Identity has AcrPull and AcrPush roles, so no admin credentials
+Stores the batch scoring Docker image built by `deploy-pipeline.yml`.
+The Managed Identity has AcrPull and AcrPush roles; no admin credentials
 are ever stored.
 
 ### Azure Key Vault
@@ -73,12 +73,8 @@ The AML Workspace's SystemAssigned identity is automatically granted access.
 Model serving metrics, request logs, and infrastructure telemetry flow here.
 
 ### Managed Identity (User-Assigned)
-The scoring service and CI/CD pipelines authenticate to Storage and ACR using
-this identity. No client secrets or connection strings are stored anywhere.
-
-### AKS (Optional)
-Hosts the FastAPI real-time scoring endpoint. Enabled by setting
-`deployAks = true` in `infra/parameters.json`.
+The CI/CD pipelines authenticate to Storage and ACR using this identity.
+No client secrets or connection strings are stored anywhere.
 
 ---
 
@@ -86,44 +82,21 @@ Hosts the FastAPI real-time scoring endpoint. Enabled by setting
 
 ### Training Flow
 ```
-ADO agent
-    │ az ml data create (uploads CSV → AML datastore)
+Local machine
+    │ python src/train.py --data_path data/train_data.csv
     ▼
-AML Workspace
-    │ az ml job create --file aml/job_train.yml
-    ▼
-AML Compute Cluster
-    │ python src/train/train.py
-    ▼
-model.pkl → az ml model create → AML Model Registry
+models/model.pkl  →  az ml model create  →  AML Model Registry
 ```
 
 ### Batch Scoring Flow
 ```
-ADO agent
-    │ az storage blob upload (batch_input.csv → batch-input container)
-    ▼
 ADO agent downloads model  ←  AML Model Registry
     │
     ▼
-ADO agent: python src/score/score_batch.py
+ADO agent: python src/score_batch.py --data_path data/score_data.csv
     │
     ▼
-predictions.csv → az storage blob upload → batch-predictions container
-```
-
-### Real-Time Scoring Flow (optional)
-```
-Developer
-    │ ADO deploy pipeline
-    ▼
-Docker build → az acr build → Azure Container Registry
-    │
-    ▼
-kubectl apply → AKS Deployment
-    │
-    ▼
-HTTP /predict → FastAPI (src/serve/app.py) → propensity score
+predictions.csv  →  az storage blob upload  →  batch-predictions container
 ```
 
 ---

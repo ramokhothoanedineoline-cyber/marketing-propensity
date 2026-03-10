@@ -29,9 +29,8 @@ Azure DevOps
 ├── Orchestrator Pipeline  (azure-pipelines.yml)            ← AUTO-TRIGGERED on push to main/feature/*
 │     Stage 1: Code Quality & Smoke Tests              — every push + PR
 │     Stage 2: Infrastructure Validation & Deployment  — main branch only
-│     Stage 3: Container Build & Registry Push         — main branch only (az acr build; non-blocking)
-│     Stage 4: Register Model in Azure ML              — main branch only
-│     Stage 5: Batch Prediction Pipeline               — main branch only
+│     Stage 3: Register Model in Azure ML              — main branch only
+│     Stage 4: Batch Prediction Pipeline               — main branch only
 ├── Infra Pipeline       (pipelines/infra-pipeline.yml)   — manual only (isolated infra ops)
 ├── Train Pipeline       (pipelines/train-pipeline.yml)   — manual only
 └── Batch Score Pipeline (pipelines/batch-score-pipeline.yml) — manual + weekly Mon 06:00 UTC
@@ -299,13 +298,12 @@ Every push to `main`, `feature/*`, or `bugfix/*` triggers the **Orchestrator pip
 
 1. **Code Quality & Smoke Tests** — `flake8` lint, `py_compile` syntax checks, import checks, and `pytest tests/` unit + integration tests (runs on every push and PR)
 2. **Infrastructure Validation & Deployment** — Bicep compile, what-if preview, then incremental deploy (main branch only)
-3. **Container Build & Registry Push** — builds the scoring container image using `az acr build` (no Docker daemon required); marked `continueOnError: true` so a build failure never blocks downstream stages (main branch only)
-4. **Register Model in Azure ML** — verifies `models/model.pkl` exists (locally trained artifact), then registers it in the AML model registry using `az ml model create`; depends on Infrastructure (main branch only)
-5. **Batch Prediction Pipeline** — downloads the registered model from AML, runs `score_batch.py`, uploads `predictions.csv` to the `batch-predictions` blob container (main branch only)
+3. **Register Model in Azure ML** — verifies `models/model.pkl` exists (locally trained artifact), then registers it in the AML model registry using `az ml model create`; depends on Infrastructure (main branch only)
+4. **Batch Prediction Pipeline** — downloads the registered model from AML, runs `score_batch.py`, uploads `predictions.csv` to the `batch-predictions` blob container (main branch only)
 
-> PRs only run Stage 1 (Code Quality). Stages 2–5 are skipped on pull requests and feature branches.
+> PRs only run Stage 1 (Code Quality). Stages 2–4 are skipped on pull requests and feature branches.
 
-> The model is trained locally via `train.py` — Azure ML is used only for model registration (Stage 4) and batch scoring (Stage 5). Stage 4 is independent of Stage 3.
+> The model is trained locally via `train.py` — Azure ML is used only for model registration (Stage 3) and batch scoring (Stage 4).
 
 All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pipeline.yml`, `deploy-pipeline.yml`) have `trigger: none` and must be run manually.
 
@@ -335,7 +333,7 @@ All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pi
 | `No agent found in pool self-hosted` | Agent not running or registered to wrong pool | `cd ~/azagent && nohup ./run.sh > ~/azagent.log 2>&1 &`; confirm with `tail -5 ~/azagent.log` |
 | `az ml: command not found` | Azure ML CLI extension missing | `az extension add --name ml --yes` |
 | Smoke test import error | Dependencies missing | `pip install -r requirements-local.txt` |
-| `TasksOperationsNotAllowed` in Stage 3 | Subscription blocks ACR Tasks | Stage 3 has `continueOnError: true` — pipeline proceeds to Stage 4 automatically |
+| `TasksOperationsNotAllowed` when running `az acr build` | Subscription blocks ACR Tasks | Remove the `ContainerBuild` stage from `azure-pipelines.yml` (already done) |
 
 ---
 
