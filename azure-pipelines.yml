@@ -185,6 +185,9 @@ stages:
       - job: DockerBuildPush
         displayName: 'Build and push Docker image to mktpropdevfq7lv6acr'
         steps:
+          - script: sudo chmod 666 /var/run/docker.sock
+            displayName: 'Fix Docker socket permissions'
+
           - task: AzureCLI@2
             displayName: 'Build and push training image'
             inputs:
