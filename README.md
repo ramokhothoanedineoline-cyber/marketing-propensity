@@ -1,18 +1,35 @@
 # Marketing Propensity — MLOps on Azure
 
-End-to-end MLOps solution for a binary marketing propensity model (bank-marketing dataset).  
-Infrastructure is provisioned with Bicep; model training and batch scoring are orchestrated through Azure DevOps Pipelines and Azure Machine Learning.
+End-to-end **batch** MLOps solution for a binary marketing propensity model (bank-marketing dataset).  
+Data flows from raw CSV through model training on Azure ML to batch predictions uploaded to Azure Blob Storage.  
+Infrastructure is provisioned with Bicep; the full pipeline is orchestrated through Azure DevOps Pipelines.
 
 ---
 
 ## Architecture
 
 ```
+Data flow (batch-only — no real-time API)
+
+  bank_marketing_data.csv
+          │
+          ▼
+  Azure ML training job          (Standard_DS3_v2 compute cluster)
+          │  Logistic Regression pipeline
+          ▼
+  model.pkl + metrics.json       registered in AML model registry
+          │
+          ▼
+  Batch scoring (score_batch.py)
+          │  predictions + propensity scores for every row
+          ▼
+  predictions.csv  →  Azure Blob Storage (batch-predictions container)
+
 Azure DevOps
 ├── Orchestrator Pipeline  (azure-pipelines.yml)            ← AUTO-TRIGGERED on push to main/feature/*
 │     Stage 1: Code Quality & Smoke Tests    — every push + PR
 │     Stage 2: Infrastructure Validation & Deployment — main branch only
-│     Stage 3: Container Build & Registry Push          — main branch only
+│     Stage 3: Container Build & Registry Push          — main branch only (az acr build; non-blocking)
 │     Stage 4: Model Training (Azure ML)                — main branch only
 │     Stage 5: Batch Prediction Pipeline                — main branch only
 ├── Infra Pipeline       (pipelines/infra-pipeline.yml)   — manual only (isolated infra ops)
@@ -50,7 +67,7 @@ pipelines/
   infra-pipeline.yml          Bicep validate + deploy (manual only)
   train-pipeline.yml          Register data → train → register model (manual only)
   batch-score-pipeline.yml    Download model → score CSV → upload predictions (manual + scheduled)
-  deploy-pipeline.yml         Docker build + ACR push (manual only)
+  deploy-pipeline.yml         Container image build + ACR push via az acr build (manual only)
 
 src/
   train.py                Standalone training script (Logistic Regression)
@@ -64,8 +81,20 @@ aml/
 data/
   bank_marketing_data.csv Training dataset
 
+tests/
+  conftest.py             Shared pytest fixtures (minimal DataFrame, trained pipeline)
+  test_train.py           Unit tests for src/train.py
+  test_score.py           Unit tests for src/score_batch.py
+  test_pipeline.py        End-to-end integration tests (train → score → artefact checks)
+
 azure-pipelines.yml       Orchestrator pipeline (5-stage, auto-triggered)
-requirements.txt          Python dependencies
+requirements.txt          Full Python dependencies (used in CI and Azure ML)
+requirements-local.txt    Lightweight dependencies for local dev (no Azure SDK)
+Dockerfile                Container image for the training environment (built via az acr build)
+Dockerfile.local          Minimal image used by docker-compose for local batch demo
+docker-compose.yml        Local end-to-end batch pipeline demo (train + score)
+run_demo.sh               One-command local demo script (Linux/macOS)
+run_demo.ps1              One-command local demo script (Windows PowerShell)
 ```
 
 ---
@@ -215,8 +244,36 @@ The first run provisions all Azure infrastructure, builds the Docker image, trai
 
 ## Running Locally
 
+### Option A — One command (recommended)
+
+**Linux/macOS:**
 ```bash
-pip install -r requirements.txt
+chmod +x run_demo.sh
+./run_demo.sh
+```
+
+**Windows (PowerShell):**
+```powershell
+.\run_demo.ps1
+```
+
+Both scripts create a `.venv`, install `requirements-local.txt`, train the model, and run batch scoring.
+
+### Option B — Docker Compose
+
+```bash
+docker-compose up --build
+```
+
+Outputs:
+- `models/model.pkl` — trained sklearn pipeline
+- `models/metrics.json` — ROC-AUC and evaluation metrics
+- `outputs/predictions.csv` — full dataset with `prediction` and `propensity_score` columns
+
+### Option C — Manual steps
+
+```bash
+pip install -r requirements-local.txt
 
 # Train
 python src/train.py \
@@ -230,19 +287,23 @@ python src/score_batch.py \
   --output_path outputs/predictions.csv
 ```
 
+> Use `requirements-local.txt` for local work — it installs only the ML stack without the Azure SDK.
+
 ---
 
 ## CI Pipeline
 
 Every push to `main`, `feature/*`, or `bugfix/*` triggers the **Orchestrator pipeline** (`azure-pipelines.yml`), which runs 5 sequential stages:
 
-1. **Code Quality & Smoke Tests** — `flake8` lint + `py_compile` syntax checks + import checks (runs on every push and PR)
+1. **Code Quality & Smoke Tests** — `flake8` lint, `py_compile` syntax checks, import checks, and `pytest tests/` unit + integration tests (runs on every push and PR)
 2. **Infrastructure Validation & Deployment** — Bicep compile, what-if preview, then incremental deploy (main branch only)
-3. **Container Build & Registry Push** — Docker build and push to `mktpropdevfq7lv6acr` (main branch only)
-4. **Model Training (Azure ML)** — register dataset and environment, submit AML command job to `mktprop-devcompute`, stream logs, register model (main branch only)
-5. **Batch Prediction Pipeline** — download latest registered model, run `score_batch.py`, upload predictions to `batch-predictions` blob container (main branch only)
+3. **Container Build & Registry Push** — builds the training container image using `az acr build` (no Docker daemon required); marked `continueOnError: true` so a build failure never blocks training (main branch only)
+4. **Model Training (Azure ML)** — validates ACR access, registers dataset and environment, submits AML command job to `mktprop-devcompute`, streams logs, registers model; runs regardless of Stage 3 outcome (main branch only)
+5. **Batch Prediction Pipeline** — downloads latest registered model, runs `score_batch.py`, uploads `predictions.csv` to the `batch-predictions` blob container (main branch only)
 
 > PRs only run Stage 1 (Code Quality). Stages 2–5 are skipped on pull requests and feature branches.
+
+> Stage 4 depends on **Infrastructure** succeeding and accepts any outcome from Stage 3, so a container build failure never blocks model training.
 
 All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pipeline.yml`, `deploy-pipeline.yml`) have `trigger: none` and must be run manually.
 
@@ -271,7 +332,8 @@ All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pi
 | `StorageAccountAlreadyExists` | Name already taken globally | Add a unique suffix to `infra/parameters.json` |
 | `No agent found in pool self-hosted` | Agent not running or registered to wrong pool | `cd ~/azagent && nohup ./run.sh > ~/azagent.log 2>&1 &`; confirm with `tail -5 ~/azagent.log` |
 | `az ml: command not found` | Azure ML CLI extension missing | `az extension add --name ml --yes` |
-| Smoke test import error | Dependencies missing | `pip install -r requirements.txt` |
+| Smoke test import error | Dependencies missing | `pip install -r requirements-local.txt` |
+| `TasksOperationsNotAllowed` in Stage 3 | Subscription blocks ACR Tasks | Stage 3 has `continueOnError: true` — pipeline proceeds to Stage 4 automatically |
 
 ---
 

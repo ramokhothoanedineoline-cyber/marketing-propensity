@@ -40,22 +40,19 @@ stages:
         displayName: 'Docker build → ACR push'
         steps:
           - task: AzureCLI@2
-            displayName: 'Build and push image to ACR'
+            displayName: 'Build and push image to ACR (az acr build)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               inlineScript: |
-                az acr login --name $(ACR_NAME)
-
-                docker build \
-                  --label "build=$(Build.BuildId)" \
-                  --label "branch=$(Build.SourceBranchName)" \
-                  -t $(FULL_IMAGE) \
-                  -t $(IMAGE_REPO):latest \
+                az acr build \
+                  --registry  $(ACR_NAME) \
+                  --image     "marketing-propensity:$(IMAGE_TAG)" \
+                  --image     "marketing-propensity:latest" \
+                  --build-arg "BUILD_ID=$(Build.BuildId)" \
+                  --build-arg "BRANCH=$(Build.SourceBranchName)" \
+                  --file      Dockerfile \
                   .
 
-                docker push $(FULL_IMAGE)
-                docker push $(IMAGE_REPO):latest
-
-                echo "Pushed: $(FULL_IMAGE)"
+                echo "Pushed: $(ACR_NAME).azurecr.io/marketing-propensity:$(IMAGE_TAG)"

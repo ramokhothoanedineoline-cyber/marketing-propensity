@@ -1,5 +1,5 @@
 {
-  "roc_auc": 0.7039627311787782,
+  "roc_auc": 0.7041728937044648,
   "test_size": 0.2,
   "random_state": 42,
   "row_count": 4566,

@@ -1,0 +1,50 @@
+# docker-compose.yml — Local batch pipeline demo.
+#
+# Runs the full pipeline end-to-end without any Azure connection:
+#   1. train   — trains the model on bank_marketing_data.csv → writes model.pkl to models/
+#   2. score   — runs batch predictions on the same CSV → writes predictions.csv to outputs/
+#
+# Usage:
+#   docker-compose up --build
+#
+# After completion:
+#   models/model.pkl             trained sklearn pipeline
+#   models/metrics.json          ROC-AUC and evaluation metrics
+#   outputs/predictions.csv      full dataset with prediction + propensity_score columns
+#   mlruns/                      MLflow local tracking artefacts
+
+version: "3.9"
+
+x-app-base: &app-base
+  build:
+    context: .
+    dockerfile: Dockerfile.local
+  environment:
+    MLFLOW_TRACKING_URI: ./mlruns
+  volumes:
+    - ./data:/app/data:ro
+    - ./models:/app/models
+    - ./outputs:/app/outputs
+
+services:
+
+  train:
+    <<: *app-base
+    container_name: mktprop-train
+    command: >
+      python src/train.py
+        --data_path  /app/data/bank_marketing_data.csv
+        --output_dir /app/models
+        --force
+
+  score:
+    <<: *app-base
+    container_name: mktprop-score
+    command: >
+      python src/score_batch.py
+        --data_path   /app/data/bank_marketing_data.csv
+        --model_path  /app/models/model.pkl
+        --output_path /app/outputs/predictions.csv
+    depends_on:
+      train:
+        condition: service_completed_successfully

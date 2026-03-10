@@ -53,10 +53,13 @@ resource amlCompute 'Microsoft.MachineLearningServices/workspaces/computes@2023-
   properties: {
     computeType: 'AmlCompute'
     properties: {
+      // Standard_DS3_v2 = 4 vCPUs per node.
+      // maxNodeCount is set to 1 due to the author's subscription vCPU quota (4 vCPUs total).
+      // This is NOT a design requirement — increase this if your subscription quota allows.
       vmSize: 'Standard_DS3_v2'
       scaleSettings: {
         minNodeCount: 0
-        maxNodeCount: 4
+        maxNodeCount: 1
         nodeIdleTimeBeforeScaleDown: 'PT120S'
       }
       osType: 'Linux'

@@ -1,0 +1,21 @@
+# Dockerfile.local — Lightweight image for the local batch pipeline demo.
+#
+# Used exclusively by docker-compose.yml to run src/train.py and src/score_batch.py
+# without requiring a Docker daemon or an Azure subscription.
+#
+# Does NOT include FastAPI, Uvicorn, or the Azure SDK.
+
+FROM python:3.10-slim
+
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+
+WORKDIR /app
+
+COPY requirements-local.txt .
+RUN pip install --no-cache-dir -r requirements-local.txt
+
+COPY src/ ./src/
+
+RUN mkdir -p models outputs mlruns && chown -R appuser:appuser /app
+
+USER appuser

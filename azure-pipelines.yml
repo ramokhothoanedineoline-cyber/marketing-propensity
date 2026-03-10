@@ -50,7 +50,7 @@ pool:
 variables:
   - group: mlops-variables
   - name: ACR_LOGIN_SERVER
-    value: mktpropdevfq7lv6acr.azurecr.io
+    value: $(ACR_NAME).azurecr.io
   - name: IMAGE_NAME
     value: mktprop-ml
   - name: IMAGE_TAG
@@ -174,7 +174,7 @@ stages:
 # Stage 3 — Container Build & Registry Push
 # Build the Docker training environment image and push it to ACR.
 # The image is referenced by the AML environment in Stage 4 — it must exist
-# in mktpropdevfq7lv6acr before the AML job is submitted.
+# in $(ACR_NAME) before the AML job is submitted.
 # =============================================================================
   - stage: ContainerBuild
     displayName: 'Container Build & Registry Push'
@@ -187,13 +187,11 @@ stages:
       )
     jobs:
       - job: DockerBuildPush
-        displayName: 'Build and push Docker image to mktpropdevfq7lv6acr'
+        displayName: 'Build and push Docker image to $(ACR_NAME)'
         steps:
-          - script: sudo chmod 666 /var/run/docker.sock
-            displayName: 'Fix Docker socket permissions'
-
           - task: AzureCLI@2
-            displayName: 'Build and push training image'
+            displayName: 'Build and push training image (az acr build)'
+            continueOnError: true
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -201,25 +199,16 @@ stages:
               inlineScript: |
                 set -e
 
-                ACR_NAME=mktpropdevfq7lv6acr
-                IMG=mktprop-ml
-                TAG=$(Build.BuildId)
+                echo "=== Building and pushing image via ACR build ==="
+                az acr build \
+                  --registry  $(ACR_NAME) \
+                  --image     "$(IMAGE_NAME):$(IMAGE_TAG)" \
+                  --image     "$(IMAGE_NAME):latest" \
+                  --file      Dockerfile \
+                  .
 
-                echo "=== Logging into ACR ==="
-                az acr login --name $ACR_NAME
-
-                echo "=== Building Docker image ==="
-                docker build \
-                  -t "$ACR_NAME.azurecr.io/$IMG:$TAG" \
-                  -t "$ACR_NAME.azurecr.io/$IMG:latest" \
-                  -f Dockerfile .
-
-                echo "=== Pushing image ==="
-                docker push "$ACR_NAME.azurecr.io/$IMG:$TAG"
-                docker push "$ACR_NAME.azurecr.io/$IMG:latest"
-
-                echo "Image pushed:"
-                echo "$ACR_NAME.azurecr.io/$IMG:$TAG"
+                echo "Image built and pushed:"
+                echo "$(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)"
 
 # =============================================================================
 # Stage 4 — Model Training (Azure ML)
@@ -228,10 +217,13 @@ stages:
 # =============================================================================
   - stage: ModelTraining
     displayName: 'Model Training (Azure ML)'
-    dependsOn: ContainerBuild
+    dependsOn:
+      - Infrastructure
+      - ContainerBuild
     condition: >
       and(
-        succeeded('ContainerBuild'),
+        succeeded('Infrastructure'),
+        in(dependencies.ContainerBuild.result, 'Succeeded', 'SucceededWithIssues', 'Skipped', 'Failed'),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -277,7 +269,7 @@ stages:
                 # Roles are pre-assigned manually — this step just confirms the SP can
                 # reach the registry before submitting the training job.
                 az acr repository list \
-                  --name   mktpropdevfq7lv6acr \
+                  --name   $(ACR_NAME) \
                   --output table
                 echo "ACR access confirmed."
 

@@ -1,0 +1,21 @@
+# requirements-local.txt — Lightweight dependencies for local development and testing.
+#
+# Use this instead of requirements.txt when working locally to avoid installing
+# the full Azure SDK (azureml-core, azure-storage-blob, azure-identity, etc.),
+# which requires a live Azure subscription and is not needed for local training,
+# scoring, or running the test suite.
+#
+# Install with:
+#   pip install -r requirements-local.txt
+
+# Core ML
+pandas>=1.5.3
+numpy>=1.24.3
+scikit-learn>=1.3.0
+joblib>=1.2.0
+
+# Experiment tracking (local filesystem backend — no Azure connection required)
+mlflow>=2.9.0
+
+# Testing
+pytest>=7.4.0
