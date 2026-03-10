@@ -330,6 +330,37 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
+            displayName: 'Grant AcrPull to AML workspace MI (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # The AML compute nodes pull Docker images using the workspace's
+                # SystemAssigned MI.  acr.bicep only grants AcrPull to the
+                # User-Assigned MI used by CI/CD — the workspace MI needs it too.
+                # This step is idempotent: az role assignment create exits 0 if
+                # the assignment already exists.
+                WORKSPACE_MI=$(az resource show \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --resource-type   Microsoft.MachineLearningServices/workspaces \
+                  --name            $(AML_WORKSPACE_NAME) \
+                  --query           identity.principalId -o tsv)
+
+                ACR_ID=$(az acr show \
+                  --name            $(ACR_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           id -o tsv)
+
+                echo "Assigning AcrPull → workspace MI: $WORKSPACE_MI"
+                az role assignment create \
+                  --assignee-object-id     "$WORKSPACE_MI" \
+                  --assignee-principal-type ServicePrincipal \
+                  --role                   AcrPull \
+                  --scope                  "$ACR_ID" \
+                  --only-show-errors 2>/dev/null || echo "AcrPull already assigned."
+
+          - task: AzureCLI@2
             displayName: 'Submit AML batch scoring job (streams logs until complete)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
