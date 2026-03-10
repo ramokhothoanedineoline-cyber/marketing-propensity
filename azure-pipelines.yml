@@ -125,11 +125,28 @@ stages:
                 az bicep version &>/dev/null || az bicep install
                 echo "=== Compiling infra/main.bicep ==="
                 az bicep build --file infra/main.bicep
+
+                # Mirror the same skipRoleAssignments logic used by the deploy
+                # step so what-if output accurately reflects what will be deployed.
+                # The AcrPull role assignment is managed manually (workspace MI
+                # 88f706b2 already has AcrPull on the ACR) and is always skipped
+                # when running against existing infrastructure.
+                STORAGE_EXISTS=$(az storage account show \
+                  --name $(STORAGE_ACCOUNT_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query name -o tsv 2>/dev/null || echo "")
+
+                SKIP_RBAC_PARAM=""
+                if [ -n "$STORAGE_EXISTS" ]; then
+                  echo "Existing infrastructure detected — what-if will skip role assignments"
+                  SKIP_RBAC_PARAM="skipRoleAssignments=true"
+                fi
+
                 echo "=== What-if preview against $(AZURE_RESOURCE_GROUP) ==="
                 az deployment group what-if \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --template-file  infra/main.bicep \
-                  --parameters     infra/parameters.json \
+                  --parameters     infra/parameters.json $SKIP_RBAC_PARAM \
                   --result-format  FullResourcePayloads
 
           - task: AzureCLI@2
