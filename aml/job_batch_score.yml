@@ -47,7 +47,7 @@ code: ../src
 command: >
   python score_batch.py
   --data_path   ${{inputs.scoring_data}}
-  --model_path  ${{inputs.registered_model}}
+  --model_path  ${{inputs.registered_model}}/model.pkl
   --output_path ${{outputs.predictions}}/predictions.csv
 
 # ── Inputs ───────────────────────────────────────────────────────────────────
@@ -62,9 +62,10 @@ inputs:
 
   # registered_model: the trained sklearn pipeline (model.pkl).
   # Registered in AML as 'marketing-propensity' by Stage 3 (RegisterModel).
-  # Mounted as a single file; score_batch.py calls joblib.load() on this path.
+  # type: custom_model causes AML to look in the model registry (not data
+  # assets) and mounts it as a directory — model.pkl lives at the root.
   registered_model:
-    type: uri_file
+    type: custom_model
     path: azureml:marketing-propensity@latest
     mode: ro_mount
 
