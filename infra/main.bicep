@@ -163,6 +163,49 @@ module aml 'aml-workspace.bicep' = {
     keyVaultId: keyVault.outputs.keyVaultId
     appInsightsId: appInsights.id
     acrId: acr.outputs.acrId
+    skipRoleAssignments: skipRoleAssignments
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Storage Blob Data Contributor for AML workspace MI and compute MI
+//
+// AML jobs read input data assets and write prediction outputs via the
+// workspace's linked storage account.  Both the workspace SystemAssigned MI
+// and the compute cluster's SystemAssigned MI need Storage Blob Data
+// Contributor on the storage account for job I/O to succeed.
+//
+// These cannot live inside storage.bicep (circular dep: aml takes storageId
+// as input — storage can't also take amlWorkspaceMIPrincipalId as input).
+// Instead, an 'existing' reference to the storage account is used here so
+// the grants are applied after both modules complete.
+// ---------------------------------------------------------------------------
+var storageBlobDataContributorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  'ba92f5b4-2d11-453d-a403-e96b0029c9fe'  // Storage Blob Data Contributor
+)
+
+resource storageAccountRef 'Microsoft.Storage/storageAccounts@2023-01-01' existing = {
+  name: storageAccountName
+}
+
+resource storageRoleForWorkspaceMI 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
+  name: guid(storageAccountRef.id, amlWorkspaceName, storageBlobDataContributorRoleId)
+  scope: storageAccountRef
+  properties: {
+    roleDefinitionId: storageBlobDataContributorRoleId
+    principalId: aml.outputs.workspaceMIPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource storageRoleForComputeMI 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
+  name: guid(storageAccountRef.id, amlComputeName, storageBlobDataContributorRoleId)
+  scope: storageAccountRef
+  properties: {
+    roleDefinitionId: storageBlobDataContributorRoleId
+    principalId: aml.outputs.computeMIPrincipalId
+    principalType: 'ServicePrincipal'
   }
 }
 

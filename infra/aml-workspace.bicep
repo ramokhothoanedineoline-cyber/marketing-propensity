@@ -104,7 +104,7 @@ resource acrResource 'Microsoft.ContainerRegistry/registries@2023-01-01-preview'
 
 resource acrPullForWorkspaceMI 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
   scope: acrResource
-  name: guid(acrId, amlWorkspace.identity.principalId, acrPullRoleDefinitionId)
+  name: guid(acrId, workspaceName, 'WorkspaceMI', acrPullRoleDefinitionId)
   properties: {
     roleDefinitionId: acrPullRoleDefinitionId
     principalId: amlWorkspace.identity.principalId
@@ -117,7 +117,7 @@ resource acrPullForWorkspaceMI 'Microsoft.Authorization/roleAssignments@2022-04-
 // when pulling job Docker images.
 resource acrPullForComputeMI 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!skipRoleAssignments) {
   scope: acrResource
-  name: guid(acrId, amlCompute.identity.principalId, acrPullRoleDefinitionId)
+  name: guid(acrId, computeName, 'ComputeMI', acrPullRoleDefinitionId)
   properties: {
     roleDefinitionId: acrPullRoleDefinitionId
     principalId: amlCompute.identity.principalId
@@ -128,7 +128,8 @@ resource acrPullForComputeMI 'Microsoft.Authorization/roleAssignments@2022-04-01
 // ---------------------------------------------------------------------------
 // Outputs
 // ---------------------------------------------------------------------------
-output workspaceId          string = amlWorkspace.id
-output workspaceName        string = amlWorkspace.name
-output computeName          string = amlCompute.name
-output computeMIPrincipalId string = amlCompute.identity.principalId
+output workspaceId             string = amlWorkspace.id
+output workspaceName           string = amlWorkspace.name
+output workspaceMIPrincipalId  string = amlWorkspace.identity.principalId
+output computeName             string = amlCompute.name
+output computeMIPrincipalId    string = amlCompute.identity.principalId
