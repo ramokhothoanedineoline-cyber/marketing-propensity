@@ -294,7 +294,7 @@ python src/score_batch.py \
 
 ## CI Pipeline
 
-Every push to `main`, `feature/*`, or `bugfix/*` triggers the **Orchestrator pipeline** (`azure-pipelines.yml`), which runs 5 sequential stages:
+Every push to `main`, `feature/*`, or `bugfix/*` triggers the **Orchestrator pipeline** (`azure-pipelines.yml`), which runs 4 sequential stages:
 
 1. **Code Quality & Smoke Tests** — `flake8` lint, `py_compile` syntax checks, import checks, and `pytest tests/` unit + integration tests (runs on every push and PR)
 2. **Infrastructure Validation & Deployment** — Bicep compile, what-if preview, then incremental deploy (main branch only)
@@ -334,6 +334,7 @@ All other pipelines (`infra-pipeline.yml`, `train-pipeline.yml`, `batch-score-pi
 | `az ml: command not found` | Azure ML CLI extension missing | `az extension add --name ml --yes` |
 | Smoke test import error | Dependencies missing | `pip install -r requirements-local.txt` |
 | `TasksOperationsNotAllowed` when running `az acr build` | Subscription blocks ACR Tasks | Remove the `ContainerBuild` stage from `azure-pipelines.yml` (already done) |
+| `AuthorizationFailed` on `roleAssignments/write` in Stage 2 | Service principal has `Contributor` but not `User Access Administrator` — it can read assignments but cannot create them | Run once manually as Owner: `az role assignment create --assignee <AML_WORKSPACE_MI_PRINCIPAL_ID> --role AcrPull --scope $(az acr show --name <ACR_NAME> --query id -o tsv)`. The pipeline step already checks for the existing assignment and skips the create on all subsequent runs. |
 
 ---
 

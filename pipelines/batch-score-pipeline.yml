@@ -112,15 +112,15 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
-            displayName: 'Grant AcrPull to AML workspace MI and verify propagation'
+            displayName: 'Verify AcrPull for AML workspace MI (create if missing)'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Must run BEFORE job submission.  Rather than guessing with
-                # sleep, we poll until the assignment is confirmed visible in
-                # AAD before allowing the AML job to start.
+                # Check first — skip the create entirely if already assigned.
+                # This avoids a noisy AuthorizationFailed error when the SP
+                # lacks roleAssignments/write but the assignment already exists.
                 WORKSPACE_MI=$(az resource show \
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --resource-type   Microsoft.MachineLearningServices/workspaces \
@@ -132,32 +132,50 @@ stages:
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --query           id -o tsv)
 
-                echo "Assigning AcrPull → workspace SystemAssigned MI: $WORKSPACE_MI"
-                az role assignment create \
-                  --assignee-object-id      "$WORKSPACE_MI" \
-                  --assignee-principal-type ServicePrincipal \
-                  --role                    AcrPull \
-                  --scope                   "$ACR_ID" \
-                  --only-show-errors || echo "AcrPull already assigned — skipping."
+                ASSIGNED=$(az role assignment list \
+                  --assignee "$WORKSPACE_MI" \
+                  --scope    "$ACR_ID" \
+                  --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
+                  -o tsv 2>/dev/null || echo 0)
 
-                # Poll until the assignment is visible in AAD (max 10 min).
-                echo "Verifying AcrPull assignment is visible in AAD..."
-                for i in $(seq 1 20); do
-                  ASSIGNED=$(az role assignment list \
-                    --assignee "$WORKSPACE_MI" \
-                    --scope    "$ACR_ID" \
-                    --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
-                    -o tsv 2>/dev/null || echo 0)
-                  if [ "$ASSIGNED" -ge 1 ]; then
-                    echo "AcrPull confirmed visible in AAD (attempt $i)."
-                    break
+                if [ "$ASSIGNED" -ge 1 ]; then
+                  echo "AcrPull already assigned to workspace MI — no action needed."
+                else
+                  echo "AcrPull not found — attempting to assign..."
+                  if ! az role assignment create \
+                       --assignee-object-id      "$WORKSPACE_MI" \
+                       --assignee-principal-type ServicePrincipal \
+                       --role                    AcrPull \
+                       --scope                   "$ACR_ID" \
+                       --only-show-errors; then
+                    echo "##[error]AcrPull assignment failed. The service principal lacks"
+                    echo "##[error]'Microsoft.Authorization/roleAssignments/write' on the ACR."
+                    echo "##[error]Run this once manually (as Owner/User Access Administrator):"
+                    echo "##[error]  az role assignment create \\"
+                    echo "##[error]    --assignee $WORKSPACE_MI \\"
+                    echo "##[error]    --role AcrPull \\"
+                    echo "##[error]    --scope $ACR_ID"
+                    exit 1
                   fi
-                  echo "Not yet visible — waiting 30s (attempt $i/20)..."
-                  sleep 30
-                done
-                if [ "$ASSIGNED" -lt 1 ]; then
-                  echo "##[error]AcrPull assignment not visible after 10 min. Aborting."
-                  exit 1
+                  echo "AcrPull assigned. Polling for AAD propagation..."
+                  for i in $(seq 1 20); do
+                    ASSIGNED=$(az role assignment list \
+                      --assignee "$WORKSPACE_MI" \
+                      --scope    "$ACR_ID" \
+                      --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
+                      -o tsv 2>/dev/null || echo 0)
+                    if [ "$ASSIGNED" -ge 1 ]; then
+                      echo "AcrPull confirmed visible in AAD (attempt $i)."
+                      break
+                    fi
+                    echo "Not yet visible — waiting 30s (attempt $i/20)..."
+                    sleep 30
+                  done
+                  if [ "$ASSIGNED" -lt 1 ]; then
+                    echo "##[error]AcrPull assignment not visible after 10 min. Aborting."
+                    exit 1
+                  fi
+                fi
                 fi
 
           - task: AzureCLI@2
