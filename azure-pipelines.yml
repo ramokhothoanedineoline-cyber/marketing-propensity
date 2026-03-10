@@ -166,18 +166,16 @@ stages:
                 echo "Infrastructure deployment complete."
 
           - task: AzureCLI@2
-            displayName: 'Grant AcrPull to AML workspace MI (idempotent)'
+            displayName: 'Grant AcrPull to AML workspace MI and verify propagation'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
                 # AML compute nodes pull Docker images using the workspace's
-                # SystemAssigned MI.  This grant must happen HERE (Stage 2) so
-                # that AAD has time to propagate the assignment before Stage 4
-                # submits the AML job.  Granting immediately before job
-                # submission (same stage) causes a race — AAD takes 1–5 min.
-                # This step is idempotent: already-existing assignments are skipped.
+                # SystemAssigned MI.  This grant runs HERE (end of Stage 2) so
+                # Stage 3 (RegisterModel) provides natural AAD propagation time
+                # before Stage 4 submits the AML job.
                 WORKSPACE_MI=$(az resource show \
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --resource-type   Microsoft.MachineLearningServices/workspaces \
@@ -196,6 +194,27 @@ stages:
                   --role                    AcrPull \
                   --scope                   "$ACR_ID" \
                   --only-show-errors || echo "AcrPull already assigned — skipping."
+
+                # Poll until the assignment is visible in AAD (max 10 min).
+                # Guessing with sleep is unreliable; verify before proceeding.
+                echo "Verifying AcrPull assignment is visible in AAD..."
+                for i in $(seq 1 20); do
+                  ASSIGNED=$(az role assignment list \
+                    --assignee "$WORKSPACE_MI" \
+                    --scope    "$ACR_ID" \
+                    --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
+                    -o tsv 2>/dev/null || echo 0)
+                  if [ "$ASSIGNED" -ge 1 ]; then
+                    echo "AcrPull confirmed visible in AAD (attempt $i)."
+                    break
+                  fi
+                  echo "Not yet visible — waiting 30s (attempt $i/20)..."
+                  sleep 30
+                done
+                if [ "$ASSIGNED" -lt 1 ]; then
+                  echo "##[error]AcrPull assignment not visible after 10 min. Aborting."
+                  exit 1
+                fi
 
 # =============================================================================
 # Stage 3 — Register Model in Azure ML

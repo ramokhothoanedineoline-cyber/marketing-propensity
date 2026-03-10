@@ -112,14 +112,15 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
-            displayName: 'Grant AcrPull to AML workspace MI (idempotent)'
+            displayName: 'Grant AcrPull to AML workspace MI and verify propagation'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Must run well BEFORE job submission so AAD propagation (1–5 min)
-                # completes before compute nodes attempt to pull the Docker image.
+                # Must run BEFORE job submission.  Rather than guessing with
+                # sleep, we poll until the assignment is confirmed visible in
+                # AAD before allowing the AML job to start.
                 WORKSPACE_MI=$(az resource show \
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --resource-type   Microsoft.MachineLearningServices/workspaces \
@@ -139,9 +140,25 @@ stages:
                   --scope                   "$ACR_ID" \
                   --only-show-errors || echo "AcrPull already assigned — skipping."
 
-                # Allow time for AAD to propagate before the AML job starts pulling images.
-                echo "Waiting 60s for AAD role propagation..."
-                sleep 60
+                # Poll until the assignment is visible in AAD (max 10 min).
+                echo "Verifying AcrPull assignment is visible in AAD..."
+                for i in $(seq 1 20); do
+                  ASSIGNED=$(az role assignment list \
+                    --assignee "$WORKSPACE_MI" \
+                    --scope    "$ACR_ID" \
+                    --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
+                    -o tsv 2>/dev/null || echo 0)
+                  if [ "$ASSIGNED" -ge 1 ]; then
+                    echo "AcrPull confirmed visible in AAD (attempt $i)."
+                    break
+                  fi
+                  echo "Not yet visible — waiting 30s (attempt $i/20)..."
+                  sleep 30
+                done
+                if [ "$ASSIGNED" -lt 1 ]; then
+                  echo "##[error]AcrPull assignment not visible after 10 min. Aborting."
+                  exit 1
+                fi
 
           - task: AzureCLI@2
             displayName: 'Submit AML batch scoring job (streams logs until complete)'
