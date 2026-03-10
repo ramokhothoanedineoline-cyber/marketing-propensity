@@ -1,5 +1,14 @@
 # batch-score-pipeline.yml — Manual or scheduled (Mon 06:00 UTC).
-# Downloads latest model, scores batch input, uploads predictions.
+# Uploads scoring data, submits an Azure ML batch scoring job, and publishes
+# the predictions CSV as a pipeline artefact.
+#
+# Data flow:
+#   data/score_data.csv
+#   ──► batch-input blob container  (upload)
+#   ──► AML data asset 'scoring-data@latest'
+#   ──► AML job (score_batch.py on mktprop-devcompute)
+#   ──► batch-predictions blob container  (written by the AML job)
+#
 # Requires variable group: mlops-variables
 
 trigger: none
@@ -23,13 +32,9 @@ stages:
     displayName: 'Run Batch Scoring'
     jobs:
       - job: Score
-        displayName: 'Download Model → Score → Upload Predictions'
+        displayName: 'Upload Data → Submit AML Job → Publish Artefact'
+        timeoutInMinutes: 120
         steps:
-
-          - script: |
-              pip install --upgrade pip
-              pip install -r requirements.txt
-            displayName: 'Install dependencies'
 
           - task: AzureCLI@2
             displayName: 'Install Azure ML CLI extension'
@@ -38,76 +43,121 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                az extension add --name ml --yes --only-show-errors
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
           - task: AzureCLI@2
-            displayName: 'Download latest registered model'
+            displayName: 'Upload score_data.csv to batch-input blob container'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Retrieve the most recently created version (index 0 = latest)
-                LATEST=$(az ml model list \
-                  --name           marketing-propensity-model \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --query          "[0].version" -o tsv)
-
-                echo "Downloading model version: $LATEST"
-
-                az ml model download \
-                  --name           marketing-propensity-model \
-                  --version        $LATEST \
-                  --download-path  ./models \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP)
-
-                ls -lh models/
-
-          - task: AzureCLI@2
-            displayName: 'Download batch input data from blob'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                mkdir -p batch_input
-                az storage blob download \
-                  --account-name   $(STORAGE_ACCOUNT_NAME) \
-                  --container-name batch-input \
-                  --name           batch_input.csv \
-                  --file           batch_input/batch_input.csv \
-                  --auth-mode      login
-
-          - script: |
-              MODEL_FILE=$(find models/ -name "model.pkl" -type f | head -1)
-              mkdir -p predictions
-              python src/score_batch.py \
-                --data_path   batch_input/batch_input.csv \
-                --model_path  "$MODEL_FILE" \
-                --output_path predictions/predictions.csv
-              echo "Scored $(wc -l < predictions/predictions.csv) rows"
-            displayName: 'Run batch scoring'
-
-          - task: AzureCLI@2
-            displayName: 'Upload predictions to blob storage'
-            inputs:
-              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                RUN_DATE=$(date -u +%Y-%m-%d)
-                BLOB_NAME="run_${RUN_DATE}_build$(Build.BuildId)/predictions.csv"
-
+                echo "=== Uploading data/score_data.csv → batch-input/score_data.csv ==="
                 az storage blob upload \
                   --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-input \
+                  --name           score_data.csv \
+                  --file           data/score_data.csv \
+                  --overwrite      true \
+                  --auth-mode      login
+                echo "Upload complete."
+
+          - task: AzureCLI@2
+            displayName: 'Register scoring-data as AML data asset'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml data create \
+                  --name           scoring-data \
+                  --type           uri_file \
+                  --path           data/score_data.csv \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Data asset already at latest version — skipping."
+
+          - task: AzureCLI@2
+            displayName: 'Register AML environment (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml environment create \
+                  --file           aml/environment.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || true
+
+          - task: AzureCLI@2
+            displayName: 'Register batch_predictions_store AML datastore'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cat > /tmp/batch_predictions_store.yml << EOF
+                \$schema: https://azuremlschemas.azureedge.net/latest/azureBlob.schema.json
+                name: batch_predictions_store
+                type: azure_blob
+                account_name: $(STORAGE_ACCOUNT_NAME)
+                container_name: batch-predictions
+                EOF
+
+                az ml datastore create \
+                  --file           /tmp/batch_predictions_store.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Datastore already registered — skipping."
+
+          - task: AzureCLI@2
+            displayName: 'Submit AML batch scoring job (streams logs until complete)'
+            name: AMLJob
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Submitting aml/job_batch_score.yml to Azure ML ==="
+                JOB_NAME=$(az ml job create \
+                  --file           aml/job_batch_score.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          name -o tsv \
+                  --only-show-errors)
+                echo "Job submitted: $JOB_NAME"
+                echo "Streaming logs..."
+                az ml job stream \
+                  --name           "$JOB_NAME" \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP)
+                echo "##vso[task.setvariable variable=AML_JOB_NAME]$JOB_NAME"
+
+          - task: AzureCLI@2
+            displayName: 'Download predictions from batch-predictions blob'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                mkdir -p predictions
+                RUN_DATE=$(date -u +%Y-%m-%d)
+                # The AML job writes to the root of batch_predictions_store;
+                # download any predictions.csv present (most recent by name sort).
+                BLOB=$(az storage blob list \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
                   --container-name batch-predictions \
-                  --name           "$BLOB_NAME" \
+                  --query          "[-1].name" -o tsv \
+                  --auth-mode      login)
+                echo "Downloading predictions blob: $BLOB"
+                az storage blob download \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-predictions \
+                  --name           "$BLOB" \
                   --file           predictions/predictions.csv \
                   --auth-mode      login
-
-                echo "Predictions uploaded to: batch-predictions/$BLOB_NAME"
+                echo "Downloaded to predictions/predictions.csv"
 
           - task: PublishPipelineArtifact@1
             displayName: 'Publish predictions as pipeline artefact'

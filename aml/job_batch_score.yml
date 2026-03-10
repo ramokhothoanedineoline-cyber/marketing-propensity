@@ -1,0 +1,85 @@
+# aml/job_batch_score.yml — Azure ML command job for batch scoring.
+#
+# Submitted by azure-pipelines.yml Stage 4 (BatchPrediction) and by
+# pipelines/batch-score-pipeline.yml.
+#
+# Data flow:
+#   AML data asset  'scoring-data@latest'  (uploaded from data/score_data.csv)
+#   ──► score_batch.py on mktprop-devcompute
+#   ──► predictions/predictions.csv  (written to batch_predictions_store datastore)
+#
+# Prerequisites registered in the DevOps pipeline BEFORE this job is submitted:
+#   • AML environment  marketing-propensity-env   (aml/environment.yml)
+#   • AML data asset   scoring-data               (az ml data create ...)
+#   • AML datastore    batch_predictions_store     (points to batch-predictions container)
+#   • AML model        marketing-propensity        (registered by Stage 3 / RegisterModel)
+#
+# The job is submitted with:
+#   az ml job create --file aml/job_batch_score.yml \
+#                    --workspace-name <workspace> \
+#                    --resource-group <rg> \
+#                    --stream
+#
+# '--stream' blocks until the job completes and streams logs back to the agent.
+# ─────────────────────────────────────────────────────────────────────────────
+
+$schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
+type: command
+
+display_name: "Batch Score — Marketing Propensity"
+description: >
+  Load the latest registered marketing-propensity model, score the batch input
+  CSV, and write predictions to the batch-predictions blob container.
+experiment_name: marketing_propensity_batch_scoring
+
+# ── Compute & environment ─────────────────────────────────────────────────────
+# Environment must be registered before job submission:
+#   az ml environment create --file aml/environment.yml
+environment: azureml:marketing-propensity-env@latest
+compute:     azureml:mktprop-devcompute
+
+# ── Code ─────────────────────────────────────────────────────────────────────
+# Uploads the src/ directory to AML as the job's working directory.
+# score_batch.py lives at the root of src/, so the command runs it directly.
+code: ../src
+
+# ── Command ──────────────────────────────────────────────────────────────────
+command: >
+  python score_batch.py
+  --data_path   ${{inputs.scoring_data}}
+  --model_path  ${{inputs.registered_model}}
+  --output_path ${{outputs.predictions}}/predictions.csv
+
+# ── Inputs ───────────────────────────────────────────────────────────────────
+inputs:
+  # scoring_data: the CSV to score.
+  # Registered as an AML data asset ('scoring-data') by the DevOps pipeline
+  # step that uploads data/score_data.csv before submitting this job.
+  scoring_data:
+    type: uri_file
+    path: azureml:scoring-data@latest
+    mode: ro_mount
+
+  # registered_model: the trained sklearn pipeline (model.pkl).
+  # Registered in AML as 'marketing-propensity' by Stage 3 (RegisterModel).
+  # Mounted as a single file; score_batch.py calls joblib.load() on this path.
+  registered_model:
+    type: uri_file
+    path: azureml:marketing-propensity@latest
+    mode: ro_mount
+
+# ── Outputs ──────────────────────────────────────────────────────────────────
+# Predictions are written to the batch_predictions_store AML datastore which
+# maps to the 'batch-predictions' blob container in the project storage account.
+# The DevOps pipeline registers this datastore before submitting the job.
+outputs:
+  predictions:
+    type: uri_folder
+    path: azureml://datastores/batch_predictions_store/paths/
+    mode: rw_mount
+
+# ── Tags ─────────────────────────────────────────────────────────────────────
+tags:
+  project:  marketing-propensity
+  pipeline: batch-scoring
+  type:     batch-inference
