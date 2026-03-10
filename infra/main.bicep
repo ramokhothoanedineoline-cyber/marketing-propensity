@@ -159,12 +159,10 @@ module aml 'aml-workspace.bicep' = {
     location: location
     workspaceName: amlWorkspaceName
     computeName: amlComputeName
-    acrName: acrName
     storageId: storage.outputs.storageId
     keyVaultId: keyVault.outputs.keyVaultId
     appInsightsId: appInsights.id
     acrId: acr.outputs.acrId
-    skipRoleAssignments: skipRoleAssignments
   }
 }
 

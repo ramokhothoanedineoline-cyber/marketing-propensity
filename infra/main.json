@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.41.2.15936",
-      "templateHash": "10822312116318974565"
+      "templateHash": "13260827744398029734"
     }
   },
   "parameters": {
@@ -473,9 +473,6 @@
           "computeName": {
             "value": "[variables('amlComputeName')]"
           },
-          "acrName": {
-            "value": "[parameters('acrName')]"
-          },
           "storageId": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'storageDeployment'), '2025-04-01').outputs.storageId.value]"
           },
@@ -487,9 +484,6 @@
           },
           "acrId": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'acrDeployment'), '2025-04-01').outputs.acrId.value]"
-          },
-          "skipRoleAssignments": {
-            "value": "[parameters('skipRoleAssignments')]"
           }
         },
         "template": {
@@ -499,7 +493,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.41.2.15936",
-              "templateHash": "8244256068519389188"
+              "templateHash": "18189450414645519484"
             }
           },
           "parameters": {
@@ -510,9 +504,6 @@
               "type": "string"
             },
             "computeName": {
-              "type": "string"
-            },
-            "acrName": {
               "type": "string"
             },
             "storageId": {
@@ -526,14 +517,7 @@
             },
             "acrId": {
               "type": "string"
-            },
-            "skipRoleAssignments": {
-              "type": "bool",
-              "defaultValue": false
             }
-          },
-          "variables": {
-            "acrPullId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]"
           },
           "resources": [
             {
@@ -569,21 +553,6 @@
                   },
                   "osType": "Linux"
                 }
-              },
-              "dependsOn": [
-                "[resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName'))]"
-              ]
-            },
-            {
-              "condition": "[not(parameters('skipRoleAssignments'))]",
-              "type": "Microsoft.Authorization/roleAssignments",
-              "apiVersion": "2022-04-01",
-              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
-              "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName')), 'acrPull')]",
-              "properties": {
-                "roleDefinitionId": "[variables('acrPullId')]",
-                "principalId": "[reference(resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName')), '2023-06-01-preview', 'full').identity.principalId]",
-                "principalType": "ServicePrincipal"
               },
               "dependsOn": [
                 "[resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName'))]"
