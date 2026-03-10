@@ -12,3 +12,6 @@ azure-identity>=1.15.0
 # MLflow tracking
 mlflow>=2.9.0
 azureml-mlflow>=1.54.0
+
+# Testing
+pytest>=7.4.0

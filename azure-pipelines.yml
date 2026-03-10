@@ -1,4 +1,4 @@
-# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: validate ACR access instead of role assignment noise]
+# azure-pipelines.yml — The ONLY auto-triggered pipeline. [trigger: add test suite — 39 tests]
 # All other pipelines (infra, train, batch-score, deploy) are manual only.
 #
 # Stages (sequential, single self-hosted agent):
@@ -97,6 +97,10 @@ stages:
               python -c "import importlib.util, sys; spec=importlib.util.spec_from_file_location('score_batch','src/score_batch.py'); mod=importlib.util.module_from_spec(spec)"
               echo "Import checks passed."
             displayName: 'Smoke test — import check'
+
+          - script: |
+              pytest tests/ -v --tb=short
+            displayName: 'Unit tests — pytest'
 
 # =============================================================================
 # Stage 2 — Infrastructure Validation & Deployment
