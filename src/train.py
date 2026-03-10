@@ -1,12 +1,12 @@
 """
 train.py — Marketing Propensity Model training script.
 
-Trains a binary Logistic Regression pipeline on bank_marketing_data.csv and
+Trains a binary Logistic Regression pipeline on data/train_data.csv and
 saves model.pkl, metrics.json, classification_report.json, and model_card.json.
 
 Usage:
     python src/train.py
-    python src/train.py --data_path data/bank_marketing_data.csv --output_dir models
+    python src/train.py --data_path data/train_data.csv --output_dir models
 """
 
 import argparse
@@ -55,7 +55,7 @@ def load_data(data_path: str) -> pd.DataFrame:
     path = Path(data_path)
     if not path.exists():
         print(
-            f"CSV not found at {path}. Place bank_marketing_data.csv in data/ or pass --data_path",
+            f"CSV not found at {path}. Place train_data.csv in data/ or pass --data_path",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -231,7 +231,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Train a Logistic Regression marketing propensity model."
     )
-    parser.add_argument("--data_path", type=str, default="data/bank_marketing_data.csv")
+    parser.add_argument("--data_path", type=str, default="data/train_data.csv")
     parser.add_argument("--output_dir", type=str, default="models")
     parser.add_argument("--test_size", type=float, default=0.2)
     parser.add_argument("--random_state", type=int, default=42)

@@ -79,7 +79,9 @@ aml/
   job_train.yml           AML command job spec
 
 data/
-  bank_marketing_data.csv Training dataset
+  bank_marketing_data.csv Source dataset (full, 4,566 rows)
+  train_data.csv          Training split (80%, 3,652 rows — stratified)
+  score_data.csv          Scoring split (20%, 914 rows — held out from training)
 
 tests/
   conftest.py             Shared pytest fixtures (minimal DataFrame, trained pipeline)
@@ -277,12 +279,12 @@ pip install -r requirements-local.txt
 
 # Train
 python src/train.py \
-  --data_path  data/bank_marketing_data.csv \
+  --data_path  data/train_data.csv \
   --output_dir models
 
 # Score
 python src/score_batch.py \
-  --data_path   data/bank_marketing_data.csv \
+  --data_path   data/score_data.csv \
   --model_path  models/model.pkl \
   --output_path outputs/predictions.csv
 ```

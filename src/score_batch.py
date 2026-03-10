@@ -6,7 +6,7 @@ full dataset (or a supplied batch input CSV), and writes results to an output CS
 
 Usage:
     python src/score_batch.py
-    python src/score_batch.py --data_path data/bank_marketing_data.csv \
+    python src/score_batch.py --data_path data/score_data.csv \
                                --model_path models/model.pkl \
                                --output_path outputs/predictions.csv
 """
@@ -78,7 +78,7 @@ def load_data(data_path: str) -> pd.DataFrame:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Batch score the propensity model.")
-    parser.add_argument("--data_path", default="data/bank_marketing_data.csv")
+    parser.add_argument("--data_path", default="data/score_data.csv")
     parser.add_argument("--model_path", default="models/model.pkl")
     parser.add_argument("--output_path", default="outputs/predictions.csv")
     args = parser.parse_args()

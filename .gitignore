@@ -14,9 +14,11 @@ build/
 .ipynb_checkpoints/
 
 # ML artifacts — binaries/outputs not committed; use a model registry instead
+# Exception: models/model.pkl is the locally-trained artifact committed to the
+# repo so the RegisterModel pipeline stage can find it on the agent checkout.
 *.pkl
+!models/model.pkl
 *.joblib
-models/
 outputs/
 predictions/
 mlruns/

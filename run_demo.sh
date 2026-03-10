@@ -40,7 +40,7 @@ echo "[2/4] Installing dependencies from requirements-local.txt..."
 echo "[3/4] Training model..."
 
 "$ROOT/.venv/bin/python" "$ROOT/src/train.py" \
-    --data_path  "$ROOT/data/bank_marketing_data.csv" \
+    --data_path  "$ROOT/data/train_data.csv" \
     --output_dir "$ROOT/models" \
     --force
 
@@ -52,7 +52,7 @@ echo "[4/4] Running batch scoring..."
 mkdir -p "$ROOT/outputs"
 
 "$ROOT/.venv/bin/python" "$ROOT/src/score_batch.py" \
-    --data_path   "$ROOT/data/bank_marketing_data.csv" \
+    --data_path   "$ROOT/data/score_data.csv" \
     --model_path  "$ROOT/models/model.pkl" \
     --output_path "$ROOT/outputs/predictions.csv"
 

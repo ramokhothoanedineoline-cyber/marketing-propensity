@@ -1,8 +1,8 @@
 # docker-compose.yml — Local batch pipeline demo.
 #
 # Runs the full pipeline end-to-end without any Azure connection:
-#   1. train   — trains the model on bank_marketing_data.csv → writes model.pkl to models/
-#   2. score   — runs batch predictions on the same CSV → writes predictions.csv to outputs/
+#   1. train   — trains the model on data/train_data.csv → writes model.pkl to models/
+#   2. score   — runs batch predictions on data/score_data.csv → writes predictions.csv to outputs/
 #
 # Usage:
 #   docker-compose up --build
@@ -33,7 +33,7 @@ services:
     container_name: mktprop-train
     command: >
       python src/train.py
-        --data_path  /app/data/bank_marketing_data.csv
+        --data_path  /app/data/train_data.csv
         --output_dir /app/models
         --force
 
@@ -42,7 +42,7 @@ services:
     container_name: mktprop-score
     command: >
       python src/score_batch.py
-        --data_path   /app/data/bank_marketing_data.csv
+        --data_path   /app/data/score_data.csv
         --model_path  /app/models/model.pkl
         --output_path /app/outputs/predictions.csv
     depends_on:

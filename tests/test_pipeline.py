@@ -23,7 +23,8 @@ import pytest
 # ---------------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC = REPO_ROOT / "src"
-DATA_CSV = REPO_ROOT / "data" / "bank_marketing_data.csv"
+TRAIN_CSV = REPO_ROOT / "data" / "train_data.csv"
+SCORE_CSV = REPO_ROOT / "data" / "score_data.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +50,7 @@ def pipeline_outputs(tmp_path_factory):
         [
             sys.executable,
             str(SRC / "train.py"),
-            "--data_path",  str(DATA_CSV),
+            "--data_path",  str(TRAIN_CSV),
             "--output_dir", str(models_dir),
             "--force",
         ],
@@ -66,7 +67,7 @@ def pipeline_outputs(tmp_path_factory):
         [
             sys.executable,
             str(SRC / "score_batch.py"),
-            "--data_path",   str(DATA_CSV),
+            "--data_path",   str(SCORE_CSV),
             "--model_path",  str(model_path),
             "--output_path", str(predictions_path),
         ],
@@ -157,7 +158,7 @@ class TestScoringArtefacts:
             "Some propensity scores are outside [0, 1]"
 
     def test_row_count_matches_input(self, pipeline_outputs):
-        input_df = pd.read_csv(DATA_CSV, sep=None, engine="python")
+        input_df = pd.read_csv(SCORE_CSV, sep=None, engine="python")
         output_df = pd.read_csv(pipeline_outputs["predictions_csv"])
         assert len(output_df) == len(input_df), (
             f"Row count mismatch: input={len(input_df)}, output={len(output_df)}"

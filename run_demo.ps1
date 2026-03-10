@@ -42,7 +42,7 @@ Write-Host "[3/4] Training model..." -ForegroundColor Cyan
 
 $Python = Join-Path $VenvDir "Scripts\python.exe"
 & $Python (Join-Path $Root "src\train.py") `
-    --data_path  (Join-Path $Root "data\bank_marketing_data.csv") `
+    --data_path  (Join-Path $Root "data\train_data.csv") `
     --output_dir (Join-Path $Root "models") `
     --force
 
@@ -57,7 +57,7 @@ if (-not (Test-Path $OutputsDir)) {
 }
 
 & $Python (Join-Path $Root "src\score_batch.py") `
-    --data_path   (Join-Path $Root "data\bank_marketing_data.csv") `
+    --data_path   (Join-Path $Root "data\score_data.csv") `
     --model_path  (Join-Path $Root "models\model.pkl") `
     --output_path (Join-Path $Root "outputs\predictions.csv")
 

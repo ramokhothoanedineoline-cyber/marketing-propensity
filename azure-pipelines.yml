@@ -328,12 +328,12 @@ stages:
                   --query          exists -o tsv)
 
                 if [ "$BLOB_EXISTS" = "false" ]; then
-                  echo "batch_input.csv not found — uploading data/bank_marketing_data.csv"
+                  echo "batch_input.csv not found — uploading data/score_data.csv"
                   az storage blob upload \
                     --account-name   $(STORAGE_ACCOUNT_NAME) \
                     --container-name batch-input \
                     --name           batch_input.csv \
-                    --file           data/bank_marketing_data.csv \
+                    --file           data/score_data.csv \
                     --auth-mode      login
                 else
                   echo "batch_input.csv already present."
@@ -351,7 +351,7 @@ stages:
               fi
               echo "Using model at: $MODEL_FILE"
               python src/score_batch.py \
-                --data_path   data/bank_marketing_data.csv \
+                --data_path   data/score_data.csv \
                 --model_path  "$MODEL_FILE" \
                 --output_path outputs/predictions.csv
               echo "Scoring complete. Predictions at outputs/predictions.csv"
