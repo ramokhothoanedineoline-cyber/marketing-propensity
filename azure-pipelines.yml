@@ -166,16 +166,15 @@ stages:
                 echo "Infrastructure deployment complete."
 
           - task: AzureCLI@2
-            displayName: 'Verify AcrPull for AML workspace MI (create if missing)'
+            displayName: 'Verify AcrPull for AML workspace MI'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # AML compute nodes pull Docker images using the workspace's
-                # SystemAssigned MI.  This step runs HERE (end of Stage 2) so
-                # Stage 3 (RegisterModel) provides natural AAD propagation time
-                # before Stage 4 submits the AML job.
+                # AcrPull is granted declaratively by aml-workspace.bicep during
+                # the Bicep deploy step above. This step verifies the assignment is
+                # visible in AAD before Stage 4 submits the AML job.
                 WORKSPACE_MI=$(az resource show \
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --resource-type   Microsoft.MachineLearningServices/workspaces \
@@ -187,9 +186,6 @@ stages:
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --query           id -o tsv)
 
-                # Check first — skip the create entirely if already assigned.
-                # This avoids a noisy AuthorizationFailed error when the SP
-                # lacks roleAssignments/write but the assignment already exists.
                 ASSIGNED=$(az role assignment list \
                   --assignee "$WORKSPACE_MI" \
                   --scope    "$ACR_ID" \
@@ -197,42 +193,15 @@ stages:
                   -o tsv 2>/dev/null || echo 0)
 
                 if [ "$ASSIGNED" -ge 1 ]; then
-                  echo "AcrPull already assigned to workspace MI — no action needed."
+                  echo "AcrPull confirmed for workspace MI on ACR."
                 else
-                  echo "AcrPull not found — attempting to assign..."
-                  if ! az role assignment create \
-                       --assignee-object-id      "$WORKSPACE_MI" \
-                       --assignee-principal-type ServicePrincipal \
-                       --role                    AcrPull \
-                       --scope                   "$ACR_ID" \
-                       --only-show-errors; then
-                    echo "##[error]AcrPull assignment failed. The service principal lacks"
-                    echo "##[error]'Microsoft.Authorization/roleAssignments/write' on the ACR."
-                    echo "##[error]Run this once manually (as Owner/User Access Administrator):"
-                    echo "##[error]  az role assignment create \\"
-                    echo "##[error]    --assignee $WORKSPACE_MI \\"
-                    echo "##[error]    --role AcrPull \\"
-                    echo "##[error]    --scope $ACR_ID"
-                    exit 1
-                  fi
-                  echo "AcrPull assigned. Polling for AAD propagation..."
-                  for i in $(seq 1 20); do
-                    ASSIGNED=$(az role assignment list \
-                      --assignee "$WORKSPACE_MI" \
-                      --scope    "$ACR_ID" \
-                      --query    "[?roleDefinitionName=='AcrPull'] | length(@)" \
-                      -o tsv 2>/dev/null || echo 0)
-                    if [ "$ASSIGNED" -ge 1 ]; then
-                      echo "AcrPull confirmed visible in AAD (attempt $i)."
-                      break
-                    fi
-                    echo "Not yet visible — waiting 30s (attempt $i/20)..."
-                    sleep 30
-                  done
-                  if [ "$ASSIGNED" -lt 1 ]; then
-                    echo "##[error]AcrPull assignment not visible after 10 min. Aborting."
-                    exit 1
-                  fi
+                  echo "##[error]AcrPull assignment not found on the ACR for the workspace MI."
+                  echo "##[error]This should have been created by the Bicep deployment above."
+                  echo "##[error]Ensure the service principal has 'User Access Administrator'"
+                  echo "##[error]on the resource group (see README.md Setup Step 6a)."
+                  echo "##[error]Workspace MI principal ID: $WORKSPACE_MI"
+                  echo "##[error]ACR resource ID: $ACR_ID"
+                  exit 1
                 fi
 
 # =============================================================================
@@ -407,11 +376,11 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 set -e
-                echo "=== Submitting aml/job_batch_score.yml to Azure ML ==="
+                echo "=== Submitting aml/pipeline_batch_score.yml to Azure ML ==="
                 az ml job create \
-                  --file           aml/job_batch_score.yml \
+                  --file           aml/pipeline_batch_score.yml \
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --stream \
                   --only-show-errors
-                echo "=== AML batch scoring job complete. Predictions written to batch-predictions container. ==="
+                echo "=== AML batch scoring pipeline complete. Predictions written to batch-predictions container. ==="

@@ -1,0 +1,97 @@
+# aml/pipeline_batch_score.yml — Azure ML pipeline job for batch scoring.
+#
+# Using type: pipeline (instead of type: command) causes Azure ML to render
+# a visual DAG in the Studio UI:
+#
+#   Pipeline Run
+#        │
+#        ▼
+#   batch_score
+#        │
+#        ▼
+#   predictions.csv  →  batch_predictions_store
+#
+# Submitted by azure-pipelines.yml Stage 4 (BatchPrediction) and by
+# pipelines/batch-score-pipeline.yml.
+#
+# The pipeline wraps a single command step (batch_score).  Adding more steps
+# later (e.g. data validation, post-processing) will extend the DAG automatically.
+#
+# Prerequisites registered in the DevOps pipeline BEFORE this job is submitted:
+#   • AML environment  marketing-propensity-env   (aml/environment.yml)
+#   • AML data asset   scoring-data               (az ml data create ...)
+#   • AML datastore    batch_predictions_store     (points to batch-predictions container)
+#   • AML model        marketing-propensity        (registered by Stage 3 / RegisterModel)
+#
+# Submitted with:
+#   az ml job create --file aml/pipeline_batch_score.yml \
+#                    --workspace-name <workspace> \
+#                    --resource-group <rg> \
+#                    --stream
+# ─────────────────────────────────────────────────────────────────────────────
+
+$schema: https://azuremlschemas.azureedge.net/latest/pipelineJob.schema.json
+type: pipeline
+
+display_name: "Batch Score — Marketing Propensity"
+description: >
+  Load the latest registered marketing-propensity model, score the batch input
+  CSV, and write predictions to the batch-predictions blob container.
+experiment_name: marketing_propensity_batch_scoring
+
+# ── Pipeline-level inputs ─────────────────────────────────────────────────────
+# These are bound to the step inputs below and allow overriding at submission
+# time:  az ml job create --file ... --set inputs.scoring_data=azureml:scoring-data:3
+inputs:
+  scoring_data:
+    type: uri_file
+    path: azureml:scoring-data@latest
+    mode: ro_mount
+
+  registered_model:
+    type: custom_model
+    path: azureml:marketing-propensity@latest
+    mode: ro_mount
+
+# ── Pipeline-level outputs ────────────────────────────────────────────────────
+outputs:
+  predictions:
+    type: uri_folder
+    path: azureml://datastores/batch_predictions_store/paths/
+    mode: rw_mount
+
+# ── Tags ─────────────────────────────────────────────────────────────────────
+tags:
+  project:  marketing-propensity
+  pipeline: batch-scoring
+  type:     batch-inference
+
+# ── Jobs (DAG nodes) ──────────────────────────────────────────────────────────
+jobs:
+
+  batch_score:
+    type: command
+    display_name: "Score batch CSV with registered model"
+    description: >
+      Mounts the registered model directory and input CSV, runs score_batch.py,
+      and writes predictions.csv to the batch-predictions datastore.
+
+    # src/ is uploaded as the working directory for the step.
+    code: ../src
+
+    command: >
+      python score_batch.py
+      --data_path   ${{inputs.scoring_data}}
+      --model_path  ${{inputs.registered_model}}/model.pkl
+      --output_path ${{outputs.predictions}}/predictions.csv
+
+    environment: azureml:marketing-propensity-env@latest
+    compute:     azureml:mktprop-devcompute
+
+    # Bind to the pipeline-level inputs/outputs defined above.
+    inputs:
+      scoring_data:  ${{parent.inputs.scoring_data}}
+      registered_model: ${{parent.inputs.registered_model}}
+
+    outputs:
+      predictions: ${{parent.outputs.predictions}}
