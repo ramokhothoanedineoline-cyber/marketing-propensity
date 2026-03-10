@@ -112,6 +112,38 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
+            displayName: 'Grant AcrPull to AML workspace MI (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # Must run well BEFORE job submission so AAD propagation (1–5 min)
+                # completes before compute nodes attempt to pull the Docker image.
+                WORKSPACE_MI=$(az resource show \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --resource-type   Microsoft.MachineLearningServices/workspaces \
+                  --name            $(AML_WORKSPACE_NAME) \
+                  --query           identity.principalId -o tsv)
+
+                ACR_ID=$(az acr show \
+                  --name            $(ACR_NAME) \
+                  --resource-group  $(AZURE_RESOURCE_GROUP) \
+                  --query           id -o tsv)
+
+                echo "Assigning AcrPull → workspace SystemAssigned MI: $WORKSPACE_MI"
+                az role assignment create \
+                  --assignee-object-id      "$WORKSPACE_MI" \
+                  --assignee-principal-type ServicePrincipal \
+                  --role                    AcrPull \
+                  --scope                   "$ACR_ID" \
+                  --only-show-errors || echo "AcrPull already assigned — skipping."
+
+                # Allow time for AAD to propagate before the AML job starts pulling images.
+                echo "Waiting 60s for AAD role propagation..."
+                sleep 60
+
+          - task: AzureCLI@2
             displayName: 'Submit AML batch scoring job (streams logs until complete)'
             name: AMLJob
             inputs:
@@ -119,6 +151,7 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
+                set -e
                 echo "=== Submitting aml/job_batch_score.yml to Azure ML ==="
                 JOB_NAME=$(az ml job create \
                   --file           aml/job_batch_score.yml \
