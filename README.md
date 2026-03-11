@@ -93,21 +93,13 @@ The diagram below shows how the key components connect, from a developer code pu
 
 ```mermaid
 flowchart LR
-
 Developer[Developer] --> GitRepo[Git Repository]
-
 GitRepo --> DevOps[Azure DevOps CI/CD]
-
 DevOps --> Infra[Bicep Infrastructure Deployment]
-
 Infra --> AML[Azure ML Workspace]
-
 AML --> Training[Training Pipeline]
-
 Training --> Registry[Model Registry]
-
 Registry --> BatchScoring[Batch Scoring Pipeline]
-
 BatchScoring --> Predictions[Predictions in Blob Storage]
 ```
 
@@ -117,21 +109,13 @@ The diagram below traces data from the raw training dataset through inference ou
 
 ```mermaid
 flowchart LR
-
 TrainingData[Training Dataset] --> BlobTrain[Azure Blob Storage]
-
 BlobTrain --> TrainJob[Azure ML Training Job]
-
 TrainJob --> Model[Trained Model]
-
 Model --> Registry[Azure ML Model Registry]
-
 BatchInput[Batch Input Dataset] --> BatchJob[Azure ML Batch Scoring]
-
 Registry --> BatchJob
-
 BatchJob --> Predictions[Prediction Output]
-
 Predictions --> BlobPred[Azure Blob Storage]
 ```
 
@@ -141,17 +125,11 @@ The full machine learning lifecycle, from raw data collection to observability.
 
 ```mermaid
 flowchart TD
-
 DataCollection[Data Collection] --> DataPrep[Data Preparation]
-
 DataPrep --> Training[Model Training]
-
 Training --> Evaluation[Model Evaluation]
-
 Evaluation --> Registry[Model Registry]
-
 Registry --> Inference[Batch Inference]
-
 Inference --> PredictionStore[Prediction Storage]
 ```
 
@@ -161,19 +139,12 @@ Each code push to `main` triggers the following Azure DevOps pipeline stages.
 
 ```mermaid
 flowchart LR
-
 CodePush[Code Push] --> Stage1[Code Validation]
-
 Stage1 --> Stage2[Docker Build]
-
 Stage2 --> Stage3[Infrastructure Validation]
-
 Stage3 --> Stage4[Infrastructure Deployment]
-
 Stage4 --> Stage5[Push Docker Image to ACR]
-
 Stage5 --> Stage6[Run Azure ML Job]
-
 Stage6 --> BatchPredictions[Batch Predictions]
 ```
 
@@ -673,14 +644,16 @@ Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://dat
 
 After the AML job completes, `predictions.csv` is available at `batch-predictions/predictions/predictions.csv` in blob storage. Monitor AML job progress in **Azure ML Studio → Jobs**.
 
-> **Pre-registering the environment manually** (useful before the first push):
-> ```bash
-> az ml environment create \
->   --file aml/environment.yml \
->   --resource-group ml-project-rg \
->   --workspace-name mktprop-dev-mlw
-> ```
-> After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
+**Pre-registering the environment manually** (useful before the first push):
+
+```bash
+az ml environment create \
+  --file aml/environment.yml \
+  --resource-group ml-project-rg \
+  --workspace-name mktprop-dev-mlw
+```
+
+After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
 
 ---
 
@@ -882,3 +855,38 @@ The system architecture, infrastructure design, model development, CI/CD pipelin
 
 AI tools used:
 - GitHub Copilot
+
+## Future Improvements – Model Monitoring
+
+The current system successfully performs training, model registration, and batch scoring in Azure Machine Learning. A production deployment would also require continuous model monitoring to ensure model reliability over time.
+
+Due to assessment time constraints, the monitoring component is documented here as the intended architecture rather than fully implemented in code.
+
+### Monitoring Objectives
+
+The monitoring system would track three key areas:
+
+| Monitoring Type | Purpose |
+|---|---|
+| Input Data Drift | Detect changes in feature distributions compared to training data |
+| Prediction Drift | Detect shifts in model prediction distributions over time |
+| Model Performance | Track accuracy metrics when ground truth labels become available |
+
+### Monitoring Architecture
+
+```mermaid
+flowchart LR
+
+BatchJob[Azure ML Batch Scoring Job]
+    --> Predictions[Predictions stored in Azure Blob Storage]
+
+Predictions --> MonitorScript[Monitoring Job]
+
+MonitorScript --> Metrics[Monitoring Metrics]
+
+Metrics --> LogAnalytics[Azure Log Analytics]
+
+LogAnalytics --> AzureMonitor[Azure Monitor Dashboards]
+
+AzureMonitor --> Alerts[Alert Rules]
+```
