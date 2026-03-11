@@ -54,10 +54,13 @@ inputs:
     mode: ro_mount
 
 # ── Pipeline-level outputs ────────────────────────────────────────────────────
+# path points to a fixed subfolder so predictions.csv is always accessible at
+# batch-predictions/predictions/predictions.csv in blob storage, regardless of
+# which pipeline run produced it.
 outputs:
   predictions:
     type: uri_folder
-    path: azureml://datastores/batch_predictions_store/paths/
+    path: azureml://datastores/batch_predictions_store/paths/predictions/
     mode: rw_mount
 
 # ── Tags ─────────────────────────────────────────────────────────────────────

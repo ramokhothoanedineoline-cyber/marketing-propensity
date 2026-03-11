@@ -561,32 +561,33 @@ stages:
                 echo "Batch scoring job completed: $JOB_NAME"
 
           - task: AzureCLI@2
-            displayName: 'Register predictions as AML data asset'
+            displayName: 'Download predictions from blob storage'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
                 set -e
-                # Register the completed job's output folder as a versioned data asset.
-                # Using azureml://jobs/<name>/outputs/<output-name> resolves the correct
-                # auto-generated subdirectory without downloading anything locally.
-                az ml data create \
-                  --name           batch-scoring-predictions \
-                  --version        "$(Build.BuildId)" \
-                  --type           uri_folder \
-                  --path           "azureml://jobs/$(BATCH_JOB_NAME)/outputs/predictions" \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --only-show-errors
-                echo "Registered data asset: batch-scoring-predictions version $(Build.BuildId)"
+                # pipeline_batch_score.yml writes to
+                # azureml://datastores/batch_predictions_store/paths/predictions/
+                # which maps to batch-predictions/predictions/predictions.csv in blob.
+                mkdir -p outputs
+                az storage blob download \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-predictions \
+                  --name           predictions/predictions.csv \
+                  --file           outputs/predictions.csv \
+                  --auth-mode      login
+                echo "predictions.csv downloaded to outputs/predictions.csv"
 
 # =============================================================================
 # Stage 7 — Model Monitoring
-# Runs after BatchPrediction. Downloads the batch-scoring-predictions AML data
-# asset registered in Stage 6, runs monitor_model.py to compute input drift,
-# prediction drift, and demonstration performance metrics, then uploads the JSON
-# metrics file and HTML report to the monitoring/ prefix in blob storage.
+# Runs after BatchPrediction. Downloads predictions.csv from the fixed blob path
+# batch-predictions/predictions/predictions.csv (written there by the AML job
+# because pipeline_batch_score.yml sets outputs.predictions.path to
+# azureml://datastores/batch_predictions_store/paths/predictions/).
+# Runs monitor_model.py, then uploads metrics + HTML report to the
+# monitoring/ prefix in blob storage.
 # =============================================================================
   - stage: ModelMonitoring
     displayName: 'Model Monitoring'
@@ -608,7 +609,7 @@ stages:
             displayName: 'Install monitoring dependencies'
 
           - task: AzureCLI@2
-            displayName: 'Download predictions from AML data asset'
+            displayName: 'Download predictions from blob storage'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -616,23 +617,16 @@ stages:
               inlineScript: |
                 set -e
                 mkdir -p outputs
-                # Download the latest batch-scoring-predictions data asset registered
-                # by Stage 6. This avoids any blob upload/download hand-off and
-                # correctly resolves the AML job output subdirectory.
-                az ml data download \
-                  --name           batch-scoring-predictions \
-                  --label          latest \
-                  --download-path  predictions_download \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --only-show-errors
-                PRED_FILE=$(find predictions_download -name "predictions.csv" | head -1)
-                if [ -z "$PRED_FILE" ]; then
-                  echo "##[warning]predictions.csv not found in data asset — monitoring will skip prediction drift."
-                else
-                  cp "$PRED_FILE" outputs/predictions.csv
-                  echo "predictions.csv ready at outputs/predictions.csv"
-                fi
+                # Stage 6 AML job writes to batch-predictions/predictions/predictions.csv
+                # (fixed path set in pipeline_batch_score.yml outputs.predictions.path).
+                az storage blob download \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-predictions \
+                  --name           predictions/predictions.csv \
+                  --file           outputs/predictions.csv \
+                  --auth-mode      login \
+                && echo "predictions.csv ready at outputs/predictions.csv" \
+                || echo "##[warning]predictions.csv not found in blob — monitoring will skip prediction drift."
 
           - task: AzureCLI@2
             displayName: 'Download model artifact from AML'

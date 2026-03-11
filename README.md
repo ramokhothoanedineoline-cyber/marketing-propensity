@@ -686,7 +686,7 @@ In Azure DevOps → **Pipelines** → **marketing-propensity** — you should se
 
 **On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~18 minutes (Stages 1–3 + 6–7 only).
 
-After Stage 7 completes, monitoring outputs are in the `batch-predictions/monitoring/` prefix of your storage account. Browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `monitoring/`. Predictions themselves are at `batch-predictions/predictions.csv`.
+After Stage 7 completes, monitoring outputs are in the `batch-predictions/monitoring/` prefix of your storage account. Browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `monitoring/`. Predictions are at `batch-predictions/predictions/predictions.csv`.
 
 You can also download the `monitoring-outputs` artifact directly from the Azure DevOps pipeline run page.
 
@@ -717,7 +717,7 @@ Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://dat
 4. Registers the `batch_predictions_store` AML datastore (points to the `batch-predictions` blob container)
 5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to the `batch_predictions_store` datastore
 
-After the AML job completes, Stage 6 registers the job output folder as a versioned AML data asset named **`batch-scoring-predictions`** (version = `$(Build.BuildId)`). Stage 7 consumes this data asset directly via `az ml data download`, which means no blob upload or download hand-off is needed. Monitor AML job progress in **Azure ML Studio → Jobs**.
+After the AML job completes, `predictions.csv` is available at `batch-predictions/predictions/predictions.csv` in blob storage — the output path is fixed in `pipeline_batch_score.yml` (`outputs.predictions.path: azureml://datastores/batch_predictions_store/paths/predictions/`). Stage 7 downloads it directly from that known path. Monitor AML job progress in **Azure ML Studio → Jobs**.
 
 > **Pre-registering the environment manually** (useful before the first push):
 > ```bash
@@ -729,7 +729,7 @@ After the AML job completes, Stage 6 registers the job output folder as a versio
 > After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
 
 ### Stage 7 — Model Monitoring
-Runs on `main` branch after Stage 6 (BatchPrediction) completes. Downloads the **`batch-scoring-predictions`** AML data asset registered by Stage 6 (using `az ml data download --label latest`) to obtain `predictions.csv` without any blob storage hand-off. Then runs `src/monitor_model.py`, which:
+Runs on `main` branch after Stage 6 (BatchPrediction) completes. Downloads `predictions.csv` from the fixed blob path `batch-predictions/predictions/predictions.csv` and runs `src/monitor_model.py`, which:
 
 1. **Input data drift** — compares numeric feature distributions between the reference dataset (`data/bank_marketing_data.csv`) and the batch input (`data/score_data.csv`) using Population Stability Index (PSI) and the Kolmogorov–Smirnov two-sample test. Categorical features use Jensen–Shannon divergence. A mean PSI below 0.10 is stable; 0.10–0.25 is moderate; ≥ 0.25 is significant drift.
 
