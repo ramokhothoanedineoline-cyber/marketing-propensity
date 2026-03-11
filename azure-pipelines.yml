@@ -539,7 +539,7 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
-            displayName: 'Submit AML batch scoring job and wait for completion'
+            displayName: 'Submit AML batch scoring job'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -547,7 +547,6 @@ stages:
               inlineScript: |
                 set -e
                 echo "=== Submitting aml/pipeline_batch_score.yml to Azure ML ==="
-                # Submit and stream — pipeline blocks here until the AML job finishes.
                 JOB_NAME=$(az ml job create \
                   --file           aml/pipeline_batch_score.yml \
                   --workspace-name $(AML_WORKSPACE_NAME) \
@@ -556,21 +555,3 @@ stages:
                   --only-show-errors)
                 echo "Job submitted: $JOB_NAME"
                 echo "##vso[task.setvariable variable=BATCH_JOB_NAME]$JOB_NAME"
-                echo "Streaming job logs (waiting for completion)..."
-                az ml job stream \
-                  --name           "$JOB_NAME" \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --only-show-errors
-                JOB_STATUS=$(az ml job show \
-                  --name           "$JOB_NAME" \
-                  --workspace-name $(AML_WORKSPACE_NAME) \
-                  --resource-group $(AZURE_RESOURCE_GROUP) \
-                  --query          status -o tsv \
-                  --only-show-errors)
-                echo "Job status: $JOB_STATUS"
-                if [ "$JOB_STATUS" != "Completed" ]; then
-                  echo "ERROR: Batch scoring job did not complete successfully. Status: $JOB_STATUS"
-                  exit 1
-                fi
-                echo "Batch scoring job completed successfully: $JOB_NAME"
