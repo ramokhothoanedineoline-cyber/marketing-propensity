@@ -4,8 +4,10 @@
 # Stages (sequential, single self-hosted agent):
 #   1. Code Quality & Smoke Tests              — every push + PR
 #   2. Infrastructure Validation & Deployment  — main branch only
-#   3. Register Model in Azure ML              — main branch only
-#   4. Batch Prediction Pipeline               — main branch only
+#   3. Check Model in Registry                 — main branch only
+#   4. Train Model in Azure ML                 — main only, skipped if model already registered
+#   5. Register Model in Azure ML              — main only, skipped if model already registered
+#   6. Batch Prediction Pipeline               — main branch only (always runs)
 #
 # Requires variable group: mlops-variables
 
@@ -243,13 +245,13 @@ stages:
                 fi
 
 # =============================================================================
-# Stage 3 — Register Model in Azure ML
-# Verify that models/model.pkl exists (produced by local training), then
-# register it in the Azure ML model registry. Training is done locally via
-# train.py — Azure ML is used only for model registration and batch scoring.
+# Stage 3 — Check Model in Registry
+# Query the AML model registry to determine whether a registered version of
+# marketing-propensity already exists. Sets the output variable 'modelExists'
+# (true/false) that controls whether Stages 4 and 5 run.
 # =============================================================================
-  - stage: RegisterModel
-    displayName: 'Register Model in Azure ML'
+  - stage: CheckModel
+    displayName: 'Check Model in Registry'
     dependsOn: Infrastructure
     condition: >
       and(
@@ -257,6 +259,129 @@ stages:
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
+    jobs:
+      - job: CheckModelJob
+        displayName: 'Query AML model registry'
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Install Azure ML CLI extension'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            name: checkModelStep
+            displayName: 'Check if marketing-propensity model is registered'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                MODEL_COUNT=$(az ml model list \
+                  --name           marketing-propensity \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          "length(@)" -o tsv 2>/dev/null || echo "0")
+
+                if [ "${MODEL_COUNT:-0}" -gt "0" ]; then
+                  echo "Model 'marketing-propensity' found: ${MODEL_COUNT} version(s) in registry."
+                  echo "Stages 4 (Train) and 5 (Register) will be skipped."
+                  echo "##vso[task.setvariable variable=modelExists;isOutput=true]true"
+                else
+                  echo "Model 'marketing-propensity' not found in registry."
+                  echo "Stages 4 (Train) and 5 (Register) will run."
+                  echo "##vso[task.setvariable variable=modelExists;isOutput=true]false"
+                fi
+
+# =============================================================================
+# Stage 4 — Train Model in Azure ML
+# Runs only when the model is NOT yet registered (modelExists=false from Stage 3).
+# Uploads bank_marketing_data.csv, registers it as an AML data asset, registers
+# the environment, submits aml/pipeline_train.yml and streams until the training
+# job completes so Stage 5 can register the resulting model.pkl.
+# =============================================================================
+  - stage: TrainModel
+    displayName: 'Train Model in Azure ML'
+    dependsOn: CheckModel
+    condition: >
+      and(
+        succeeded('CheckModel'),
+        eq(dependencies.CheckModel.outputs['CheckModelJob.checkModelStep.modelExists'], 'false'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: RunTrainJob
+        displayName: 'Submit and stream AML training pipeline'
+        timeoutInMinutes: 90
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Install Azure ML CLI extension'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
+
+          - task: AzureCLI@2
+            displayName: 'Register AML environment (idempotent)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml environment create \
+                  --file           aml/environment.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || true
+
+          - task: AzureCLI@2
+            displayName: 'Register bank-marketing-data as AML data asset'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az ml data create \
+                  --name           bank-marketing-data \
+                  --type           uri_file \
+                  --path           data/bank_marketing_data.csv \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors || echo "Data asset already registered — skipping."
+
+          - task: AzureCLI@2
+            displayName: 'Submit AML training job and stream until completion'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -e
+                echo "=== Submitting aml/pipeline_train.yml to Azure ML ==="
+                az ml job create \
+                  --file           aml/pipeline_train.yml \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --stream \
+                  --only-show-errors
+                echo "Training job completed."
+
+# =============================================================================
+# Stage 5 — Register Model in Azure ML
+# Runs only after Stage 4 (TrainModel) succeeds. Registers the model artifact
+# written by train.py to workspaceblobstore/paths/models/model.pkl.
+# Skipped automatically when Stage 4 was skipped (model already existed).
+# =============================================================================
+  - stage: RegisterModel
+    displayName: 'Register Model in Azure ML'
+    dependsOn: TrainModel
+    condition: succeeded('TrainModel')
     jobs:
       - job: RegisterModelJob
         displayName: 'Register trained model in Azure ML'
@@ -270,16 +395,8 @@ stages:
               inlineScript: |
                 az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
 
-          - script: |
-              if [ ! -f models/model.pkl ]; then
-                echo "##[error]models/model.pkl not found. Run train.py locally and commit the artifact."
-                exit 1
-              fi
-              echo "models/model.pkl found ($(du -sh models/model.pkl | cut -f1))."
-            displayName: 'Verify models/model.pkl exists'
-
           - task: AzureCLI@2
-            displayName: 'Register trained model in Azure ML'
+            displayName: 'Register model from AML datastore output'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -287,7 +404,7 @@ stages:
               inlineScript: |
                 az ml model create \
                   --name           marketing-propensity \
-                  --path           models/model.pkl \
+                  --path           azureml://datastores/workspaceblobstore/paths/models/model.pkl \
                   --type           custom_model \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --workspace-name $(AML_WORKSPACE_NAME) \
@@ -300,23 +417,33 @@ stages:
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --query          "[0].version" -o tsv)
-                echo "Model 'marketing-propensity' registered (version: $MODEL_VERSION)." 
+                echo "Model 'marketing-propensity' registered (version: $MODEL_VERSION)."
 
 # =============================================================================
-# Stage 4 — Batch Prediction Pipeline
+# Stage 6 — Batch Prediction Pipeline
+# Always runs on main branch as long as CheckModel succeeded and a registered
+# model exists — either a pre-existing model (Stages 4+5 skipped) or one just
+# trained and registered by Stages 4+5. The condition uses the CheckModel
+# output variable so that a training failure does not trigger scoring.
+#
 # Upload scoring data to blob + register as AML data asset, register the AML
 # environment and batch_predictions_store datastore, then submit
-# aml/job_batch_score.yml as an Azure ML job.  The AML job runs score_batch.py
-# on mktprop-devcompute, reads input from the scoring-data asset, and writes
-# predictions.csv directly to the batch-predictions blob container via the
-# batch_predictions_store AML datastore.
+# aml/pipeline_batch_score.yml as an Azure ML pipeline job. The AML job runs
+# score_batch.py on mktprop-devcompute and writes predictions.csv to the
+# batch-predictions blob container via the batch_predictions_store datastore.
 # =============================================================================
   - stage: BatchPrediction
     displayName: 'Batch Prediction Pipeline'
-    dependsOn: RegisterModel
+    dependsOn:
+      - CheckModel
+      - RegisterModel
     condition: >
       and(
-        succeeded('RegisterModel'),
+        succeeded('CheckModel'),
+        or(
+          eq(dependencies.CheckModel.outputs['CheckModelJob.checkModelStep.modelExists'], 'true'),
+          succeeded('RegisterModel')
+        ),
         eq(variables['Build.SourceBranch'], 'refs/heads/main'),
         ne(variables['Build.Reason'], 'PullRequest')
       )
@@ -358,9 +485,6 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Registers (or updates) data/score_data.csv as a versioned
-                # AML data asset so job_batch_score.yml can reference it as
-                # azureml:scoring-data@latest.
                 az ml data create \
                   --name           scoring-data \
                   --type           uri_file \
@@ -389,9 +513,6 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Credential-less datastore — the AML workspace SystemAssigned
-                # identity was automatically granted Storage Blob Data Contributor
-                # on the linked storage account during workspace provisioning.
                 cat > /tmp/batch_predictions_store.yml << EOF
                 \$schema: https://azuremlschemas.azureedge.net/latest/azureBlob.schema.json
                 name: batch_predictions_store

@@ -18,7 +18,7 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
    - [Step 3 — Azure DevOps project](#step-3--azure-devops-project)
    - [Step 4 — Clone the repository](#step-4--clone-the-repository)
    - [Step 5 — Set your resource names](#step-5--set-your-resource-names)
-   - [Step 6 — Train the model locally](#step-6--train-the-model-locally)
+   - [Step 6 — Train the model (optional)](#step-6--train-the-model-optional)
    - [Step 7 — Set up the self-hosted agent](#step-7--set-up-the-self-hosted-agent)
    - [Step 8 — Create a service connection](#step-8--create-a-service-connection)
    - [Step 9 — Grant User Access Administrator](#step-9--grant-user-access-administrator)
@@ -35,28 +35,32 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
 ## How it works
 
 ```
-  Your machine
+  git push → Azure DevOps triggers azure-pipelines.yml
        │
-       │  python src/train.py          ← trains a Logistic Regression model
-       ▼
-  models/model.pkl + metrics.json      ← committed to the repo
-       │
-       │  git push → Azure DevOps triggers azure-pipelines.yml
-       ▼
   Stage 1: Code Quality & Tests        ← flake8 lint + pytest (every push)
        │
   Stage 2: Infrastructure              ← Bicep deploys all Azure resources (main only)
        │
-  Stage 3: Register Model              ← model.pkl uploaded to AML model registry
+  Stage 3: Check Model in Registry     ← queries AML: is marketing-propensity registered?
        │
-  Stage 4: Batch Scoring               ← AML job runs score_batch.py on the compute cluster
+       ├── model already registered ──────────────────────────────┐
+       │         (Stages 4+5 skipped)                             │
+       │                                                          ▼
+  Stage 4: Train Model                 ← AML job: pipeline_train.yml (skipped if exists)
+       │
+  Stage 5: Register Model              ← registers AML datastore output (skipped if exists)
+       │                                                          │
+       └──────────────────────────────────────────────────────────┘
+       ▼
+  Stage 6: Batch Scoring               ← AML job runs score_batch.py (always runs)
        │
        ▼
   predictions.csv  →  Azure Blob Storage (batch-predictions container)
 ```
 
 **Key design decisions:**
-- Training happens **locally** — Azure ML is only used for model registration and batch scoring, not training. This avoids needing a training compute cluster on the first run.
+- **Idempotent training** — the pipeline checks the AML model registry before training. If a model is already registered, Stages 4 and 5 are skipped automatically. The compute cluster is only used when a new model is needed.
+- Stage 6 (Batch Scoring) **always runs** on every push to `main`, pulling `marketing-propensity@latest` regardless of whether training happened this run.
 - The **self-hosted agent** (your Linux machine or a Linux VM) runs the pipeline. Microsoft-hosted agents are not used because the free tier has no parallel jobs.
 - All Azure resources are created automatically by Bicep on the first `git push` to `main`. You do not need to create them manually.
 
@@ -79,9 +83,11 @@ src/
   register_model.py       Registers model.pkl in AML model registry
 
 aml/
-  environment.yml         Conda environment used by the AML scoring job
-  pipeline_batch_score.yml  AML pipeline job definition (visual DAG in Studio)
-  job_batch_score.yml     AML command job definition (alternative)
+  environment.yml         Conda environment used by all AML jobs
+  pipeline_batch_score.yml  AML pipeline job definition (visual DAG in Studio — batch scoring)
+  pipeline_train.yml      AML pipeline job definition (visual DAG in Studio — training)
+  job_batch_score.yml     AML command job definition for batch scoring (alternative)
+  job_train.yml           AML command job definition for training (alternative)
 
 pipelines/
   infra-pipeline.yml          Manual-only isolated Bicep deploy
@@ -309,9 +315,12 @@ Do **not** push yet — complete Steps 6–11 first.
 
 ---
 
-### Step 6 — Train the model locally
+### Step 6 — Train the model (optional)
 
-The pipeline expects `models/model.pkl` to already exist in the repository when it runs Stage 3 (Register Model). You must train the model locally and commit the artifact **before** the first push.
+The pipeline trains automatically in Azure ML on the first run if no model is registered yet:
+- Stage 3 detects registry is empty → Stage 4 trains on AML → Stage 5 registers → Stage 6 scores.
+
+**You do not need to train locally before the first push.** Local training is useful for rapid iteration or verifying the model before triggering the pipeline:
 
 ```bash
 # Create and activate a virtual environment
@@ -330,22 +339,7 @@ pip install -r requirements-local.txt
 python src/train.py --data_path data/train_data.csv --output_dir models
 ```
 
-Expected output:
-```
-Loaded 3,652 rows, 15 columns.
-Training Logistic Regression pipeline ...
-ROC-AUC: 0.xxxx
-Model saved to models/model.pkl
-Metrics saved to models/metrics.json
-```
-
-Commit the trained artifact:
-```bash
-git add models/model.pkl models/metrics.json models/classification_report.json models/model_card.json
-git commit -m "feat: add trained model artifact"
-```
-
-> If `models/model.pkl` is listed in `.gitignore`, remove it from that file first.
+> **Forcing a retrain via pipeline:** Stages 4 and 5 are skipped whenever the model is already registered. To force a retrain, delete all versions of `marketing-propensity` in Azure ML Studio (**Models** → `marketing-propensity` → delete all versions) then push to `main`.
 
 ---
 
@@ -504,14 +498,18 @@ git push origin main
 
 In Azure DevOps → **Pipelines** → **marketing-propensity** — you should see a run start within a few seconds.
 
-**What happens on the first run (approximately 15–25 minutes total):**
+**What happens on the first run (approximately 30–40 minutes total):**
 
 | Stage | Duration | What it does |
 |-------|----------|--------------|
 | Stage 1: Code Quality | ~2 min | Installs dependencies, runs flake8 and pytest |
 | Stage 2: Infrastructure | ~10 min | Bicep deploys Storage, Key Vault, ACR, AML Workspace, Compute Cluster |
-| Stage 3: Register Model | ~1 min | Uploads `models/model.pkl` to the AML model registry |
-| Stage 4: Batch Scoring | ~10 min | Builds the AML conda environment (first time only), runs the scoring job on the compute cluster, writes `predictions.csv` to blob storage |
+| Stage 3: Check Model | <1 min | Queries AML registry — confirms no model registered yet |
+| Stage 4: Train Model | ~15 min | Builds the AML conda environment, submits `pipeline_train.yml`, streams until training job completes |
+| Stage 5: Register Model | ~1 min | Registers the trained model from the AML datastore output |
+| Stage 6: Batch Scoring | ~10 min | Submits `pipeline_batch_score.yml` — scores 914 rows on the compute cluster, writes `predictions.csv` to blob storage |
+
+**On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~15 minutes (Stages 1–3 + 6 only).
 
 After Stage 4 completes, predictions are in the `batch-predictions` container of your storage account. You can browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `predictions.csv`.
 
@@ -527,18 +525,33 @@ Runs on every push and every pull request. Installs `requirements.txt`, runs `fl
 ### Stage 2 — Infrastructure Validation & Deployment
 Runs on `main` branch only. Compiles `infra/main.bicep` with `az bicep build`, runs a `what-if` preview, then deploys incrementally with `az deployment group create`. On re-deployments, role assignments are skipped if they already exist (avoids HTTP 409 conflicts). All Azure resources are created here on the first run.
 
-### Stage 3 — Register Model in Azure ML
-Runs on `main` branch only, after Stage 2. Verifies `models/model.pkl` exists in the repository, then calls `az ml model create` to register it as a versioned artifact in the AML model registry.
+### Stage 3 — Check Model in Registry
+Runs on `main` branch only, after Stage 2. Calls `az ml model list --name marketing-propensity` and sets the output variable `modelExists=true/false`. This controls whether Stages 4 and 5 execute. On every subsequent push after the first successful training run, Stages 4 and 5 are skipped automatically — making the pipeline idempotent.
 
-### Stage 4 — Batch Prediction Pipeline
-Runs on `main` branch only, after Stage 3. 
+### Stage 4 — Train Model in Azure ML *(skipped if model registered)*
+Runs only when `modelExists=false`. Registers `aml/environment.yml` as a versioned AML environment asset (triggering a one-time Docker image build), registers `data/bank_marketing_data.csv` as the `bank-marketing-data` data asset, then submits `aml/pipeline_train.yml` as an AML pipeline job and **streams until the job completes**. The visual DAG in Azure ML Studio shows the single `train` step writing `model.pkl` and `metrics.json` to `workspaceblobstore/paths/models/`.
+
+### Stage 5 — Register Model in Azure ML *(skipped if model registered)*
+Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://datastores/workspaceblobstore/paths/models/model.pkl` to register the trained artifact as a versioned `custom_model` in the AML model registry.
+
+### Stage 6 — Batch Prediction Pipeline
+**Always runs** on `main` branch as long as Stage 3 succeeded and a registered model exists. 
 1. Uploads `data/score_data.csv` to the `batch-input` blob container
 2. Registers `score_data.csv` as an AML data asset (`scoring-data@latest`)
-3. Registers the conda environment (`aml/environment.yml`) in AML
+3. Registers `aml/environment.yml` as a versioned AML environment — on subsequent runs AML detects the version is cached and skips the image build entirely
 4. Registers the `batch_predictions_store` AML datastore (points to the `batch-predictions` blob container)
-5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job — this runs `score_batch.py` on the compute cluster, reads the registered model and scoring data, and writes `predictions.csv` directly to blob storage
+5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to blob storage
 
-The AML job runs asynchronously — the DevOps pipeline moves on without waiting for it to finish. Monitor progress in Azure ML Studio.
+The batch scoring AML job runs asynchronously — the DevOps pipeline does not wait for it. Monitor progress in **Azure ML Studio → Jobs**.
+
+> **Pre-registering the environment manually** (useful before the first push):
+> ```bash
+> az ml environment create \
+>   --file aml/environment.yml \
+>   --resource-group ml-project-rg \
+>   --workspace-name mktprop-dev-mlw
+> ```
+> After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
 
 ---
 
@@ -627,7 +640,9 @@ Outputs:
 | `models/model.pkl not found` in Stage 3 | Model not trained and committed before pushing | Run `python src/train.py` locally, then `git add models/ && git commit` |
 | `ModuleNotFoundError: No module named 'numpy._core'` in AML job | Model was pickled with numpy ≥ 2.0 but AML environment has numpy < 2.0 | Ensure `aml/environment.yml` pins `numpy` to the same major version used for training |
 | `InconsistentVersionWarning` for sklearn in AML job | sklearn version mismatch between training and scoring environments | Ensure `aml/environment.yml` pins `scikit-learn` to the exact version used to train the model |
-| Image build failed (`20_image_build_log.txt`) | Dependency conflict in `aml/environment.yml` (e.g. `azureml-core` requires numpy < 2) or invalid base image tag | Remove unused Azure SDK packages from `environment.yml`; use only packages actually imported by `score_batch.py` |
+| Image build failed: `scikit-learn 1.8.0 requires python >=3.11` | `environment.yml` specifies `python=3.10` but scikit-learn 1.8.0 only has conda builds for Python >=3.11 | Change `python=3.10` → `python=3.11` in `aml/environment.yml` and move the four ML packages under a `pip:` subsection |
+| Image build failed: `numpy=2.4.3 does not exist` | numpy 2.4.3 is a pip-only release — conda-forge does not carry it | Move `numpy==2.4.3` (and the other three packages) inside a `pip:` block under `dependencies:` in `environment.yml` |
+| Image build failed (`20_image_build_log.txt`) | Other dependency conflict (e.g. `azureml-core` requires numpy < 2) or invalid base image tag | Remove unused Azure SDK packages from `environment.yml`; use only packages imported by `score_batch.py`; use only pip-based deps for the four ML packages |
 | `Smoke test import error` | Dependencies not installed locally | `pip install -r requirements-local.txt` |
 | AcrPull assignment not found (Stage 2 verify step) | Role assignment was not created by Bicep, or `az resource show` returned empty MI ID | Grant manually: `az role assignment create --assignee <WORKSPACE_MI_PRINCIPAL_ID> --role AcrPull --scope <ACR_RESOURCE_ID>` |
 
