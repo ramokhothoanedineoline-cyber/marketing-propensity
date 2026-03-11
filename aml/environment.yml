@@ -1,8 +1,17 @@
 $schema: https://azuremlschemas.azureedge.net/latest/environment.schema.json
 name: marketing-propensity-env
-version: "4"
-description: "Conda environment for marketing propensity batch scoring"
+version: "6"
+description: "Conda environment for marketing propensity AML jobs (Python 3.11 + pip ML packages)"
 image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu20.04:latest
+
+# Dependency strategy:
+#   - python=3.11 via conda (scikit-learn 1.8.0 pip wheel requires >=3.11)
+#   - All four ML packages installed via pip to avoid conda-forge version gaps:
+#       numpy 2.4.3  — pip-only release (not on conda-forge)
+#       scikit-learn 1.8.0 — conda build requires Python >=3.11 but pip wheel is unrestricted
+#       pandas 2.3.3, joblib 1.5.3 — match local training environment exactly
+#   - No Azure SDK packages (azureml-core etc.) — they require numpy<2 and are
+#     not imported by score_batch.py or train.py
 
 conda_file:
   name: marketing-propensity
@@ -10,8 +19,10 @@ conda_file:
     - conda-forge
     - defaults
   dependencies:
-    - python=3.10
-    - numpy=2.4.3
-    - scikit-learn=1.8.0
-    - pandas=2.3.3
-    - joblib=1.5.3
+    - python=3.11
+    - pip
+    - pip:
+        - numpy==2.4.3
+        - scikit-learn==1.8.0
+        - pandas==2.3.3
+        - joblib==1.5.3
