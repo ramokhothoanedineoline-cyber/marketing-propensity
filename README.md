@@ -583,10 +583,10 @@ In Azure DevOps → **Pipelines** → **New pipeline** for each YAML file below.
 | Pipeline name | YAML path | Trigger |
 |---------------|-----------|---------|
 | `marketing-propensity` | `azure-pipelines.yml` | Automatic on push to `main`, `feature/*`, `bugfix/*` |
-| `Infra` | `pipelines/infra-pipeline.yml` | Manual only |
-| `Train` | `pipelines/train-pipeline.yml` | Manual only |
-| `BatchScore` | `pipelines/batch-score-pipeline.yml` | Manual + weekly Monday 06:00 UTC |
-| `Deploy` | `pipelines/deploy-pipeline.yml` | Manual only |
+| `Infra` | `pipelines/infra-pipeline.yml` | Automated |
+| `Train` | `pipelines/train-pipeline.yml` | Automated |
+| `BatchScore` | `pipelines/batch-score-pipeline.yml` | Automated |
+| `Deploy` | `pipelines/deploy-pipeline.yml` | Automated |
 
 ---
 
