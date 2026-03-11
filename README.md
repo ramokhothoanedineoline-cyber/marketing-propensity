@@ -41,32 +41,33 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
 ---
 
 ## How it works
-flowchart TD
 
-subgraph DataSources["Data Sources"]
-    TrainingData[Training Dataset]
-    BatchData[Batch Input Dataset]
-end
-
-subgraph AML["Azure ML Workspace"]
-    TrainJob[Training Pipeline]
-    Model[Trained Model]
-    Registry[Model Registry]
-    BatchJob[Batch Scoring Job]
-end
-
-subgraph Storage["Azure Blob Storage"]
-    PredFile[Predictions File]
-end
-
-TrainingData --> TrainJob
-TrainJob --> Model
-Model --> Registry
-
-Registry --> BatchJob
-BatchData --> BatchJob
-
-BatchJob --> PredFile
+```
+  git push → Azure DevOps triggers azure-pipelines.yml
+       │
+  Stage 1: Code Quality & Tests        ← flake8 lint + pytest (every push)
+       │
+  Stage 2: Infrastructure              ← Bicep deploys all Azure resources (main only)
+       │
+  Stage 3: Check Model in Registry     ← queries AML: is marketing-propensity registered?
+       │
+       ├── model already registered ──────────────────────────────┐
+       │         (Stages 4+5 skipped)                             │
+       │                                                          ▼
+  Stage 4: Train Model                 ← AML job: pipeline_train.yml (skipped if exists)
+       │
+  Stage 5: Register Model              ← registers AML datastore output (skipped if exists)
+       │                                                          │
+       └──────────────────────────────────────────────────────────┘
+       ▼
+  Stage 6: Batch Scoring               ← AML job runs score_batch.py (always runs)
+       │
+       ▼
+  Stage 7: Model Monitoring            ← monitor_model.py: input drift, prediction drift, performance
+       │
+       ▼
+  monitoring_metrics_<ts>.json  →  Azure Blob Storage (batch-predictions/monitoring/)
+  monitoring_report_<ts>.html   →  Azure Blob Storage (batch-predictions/monitoring/)
 ```
 
 **Key design decisions:**
