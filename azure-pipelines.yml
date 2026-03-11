@@ -562,4 +562,15 @@ stages:
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --only-show-errors
-                echo "Batch scoring job completed: $JOB_NAME"
+                JOB_STATUS=$(az ml job show \
+                  --name           "$JOB_NAME" \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          status -o tsv \
+                  --only-show-errors)
+                echo "Job status: $JOB_STATUS"
+                if [ "$JOB_STATUS" != "Completed" ]; then
+                  echo "ERROR: Batch scoring job did not complete successfully. Status: $JOB_STATUS"
+                  exit 1
+                fi
+                echo "Batch scoring job completed successfully: $JOB_NAME"
