@@ -1,0 +1,93 @@
+# aml/pipeline_train.yml — Azure ML pipeline job for model training.
+#
+# Using type: pipeline (instead of type: command) causes Azure ML to render
+# a visual DAG in the Studio UI:
+#
+#   Pipeline Run
+#        │
+#        ▼
+#      train
+#        │
+#        ▼
+#   model_output  →  workspaceblobstore/models/
+#
+# Submitted by pipelines/train-pipeline.yml.
+#
+# The pipeline wraps a single command step (train).  Adding more steps later
+# (e.g. data validation, evaluation, model card generation) will extend the
+# DAG automatically.
+#
+# Prerequisites registered in the DevOps pipeline BEFORE this job is submitted:
+#   • AML environment  marketing-propensity-env   (aml/environment.yml)
+#   • AML data asset   bank-marketing-data        (az ml data create ...)
+#
+# Submitted with:
+#   az ml job create --file aml/pipeline_train.yml \
+#                    --workspace-name <workspace> \
+#                    --resource-group <rg> \
+#                    --stream
+# ─────────────────────────────────────────────────────────────────────────────
+
+$schema: https://azuremlschemas.azureedge.net/latest/pipelineJob.schema.json
+type: pipeline
+
+display_name: "Train — Marketing Propensity"
+description: >
+  Train a Logistic Regression pipeline on bank marketing data, producing
+  model.pkl, metrics.json, and model_card.json on the compute cluster.
+experiment_name: marketing_propensity_training
+
+# ── Pipeline-level inputs ─────────────────────────────────────────────────────
+# Overridable at submission time:
+#   az ml job create --file ... --set inputs.training_data=azureml:bank-marketing-data:2
+inputs:
+  training_data:
+    type: uri_file
+    path: azureml:bank-marketing-data@latest
+    mode: ro_mount
+
+# ── Pipeline-level outputs ────────────────────────────────────────────────────
+outputs:
+  model_output:
+    type: uri_folder
+    path: azureml://datastores/workspaceblobstore/paths/models/
+    mode: rw_mount
+
+# ── Tags ─────────────────────────────────────────────────────────────────────
+tags:
+  project:    marketing-propensity
+  model_type: logistic_regression
+  framework:  scikit-learn
+  pipeline:   training
+
+# ── Jobs (DAG nodes) ──────────────────────────────────────────────────────────
+jobs:
+
+  train:
+    type: command
+    display_name: "Train Logistic Regression on bank marketing data"
+    description: >
+      Runs train.py on the compute cluster, reads the bank-marketing CSV,
+      and writes model.pkl + metrics.json to the workspaceblobstore.
+
+    # src/ is uploaded as the working directory for the step.
+    code: ../src
+
+    command: >
+      python train.py
+      --data_path   ${{inputs.training_data}}
+      --output_dir  ${{outputs.model_output}}
+      --force
+
+    environment: azureml:marketing-propensity-env@latest
+    compute:     azureml:mktprop-devcompute
+
+    # Bind to the pipeline-level inputs/outputs defined above.
+    inputs:
+      training_data: ${{parent.inputs.training_data}}
+
+    outputs:
+      model_output: ${{parent.outputs.model_output}}
+
+    resources:
+      instance_count: 1

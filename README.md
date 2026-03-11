@@ -8,11 +8,17 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
 
 ## Table of Contents
 
-1. [How it works](#how-it-works)
-2. [Repository structure](#repository-structure)
-3. [Prerequisites](#prerequisites)
-4. [Windows setup notes](#windows-setup-notes)
-5. [End-to-end setup guide](#end-to-end-setup-guide)
+1. [Project overview](#project-overview)
+2. [Architecture](#architecture)
+   - [System architecture diagram](#system-architecture-diagram)
+   - [Data flow](#data-flow)
+   - [ML lifecycle](#ml-lifecycle)
+   - [CI/CD pipeline](#cicd-pipeline)
+   - [Model monitoring architecture](#model-monitoring-architecture)
+3. [Repository structure](#repository-structure)
+4. [Prerequisites](#prerequisites)
+5. [Windows setup notes](#windows-setup-notes)
+6. [End-to-end setup guide](#end-to-end-setup-guide)
    - [Step 1 — Tool installation](#step-1--tool-installation)
    - [Step 2 — Azure account & resource group](#step-2--azure-account--resource-group)
    - [Step 3 — Azure DevOps project](#step-3--azure-devops-project)
@@ -25,11 +31,12 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
    - [Step 10 — Create the variable group](#step-10--create-the-variable-group)
    - [Step 11 — Register the pipelines](#step-11--register-the-pipelines)
    - [Step 12 — Run the pipeline](#step-12--run-the-pipeline)
-6. [What the pipeline does](#what-the-pipeline-does)
-7. [Model monitoring](#model-monitoring)
-8. [Running locally (no Azure)](#running-locally-no-azure)
-9. [Model details](#model-details)
-10. [Troubleshooting](#troubleshooting)
+7. [Running the pipelines](#running-the-pipelines)
+8. [What the pipeline does](#what-the-pipeline-does)
+9. [Model monitoring](#model-monitoring)
+10. [Running locally (no Azure)](#running-locally-no-azure)
+11. [Model details](#model-details)
+12. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -69,6 +76,167 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
 - Stage 7 (Model Monitoring) **always runs after Stage 6**, computing input data drift (PSI + KS test), prediction drift, and demonstration performance metrics. Outputs are uploaded to blob storage and published as a DevOps pipeline artifact.
 - The **self-hosted agent** (your Linux machine or a Linux VM) runs the pipeline. Microsoft-hosted agents are not used because the free tier has no parallel jobs.
 - All Azure resources are created automatically by Bicep on the first `git push` to `main`. You do not need to create them manually.
+
+---
+
+## Project Overview
+
+This project is an end-to-end MLOps reference implementation on Azure for a binary classification model (bank-marketing term-deposit propensity). It covers:
+
+- **Infrastructure as code** — all Azure resources are provisioned with Bicep and deployed automatically by the CI/CD pipeline.
+- **Automated training** — the pipeline trains in Azure ML only when no model is registered; subsequent pushes skip training and go straight to scoring.
+- **Batch inference** — every push to `main` runs `score_batch.py` on the AML compute cluster and writes `predictions.csv` to blob storage.
+- **Model monitoring** — every scoring run is followed immediately by an automated drift analysis (PSI, KS test, Jensen-Shannon divergence) and performance check.
+
+---
+
+## Architecture
+
+### System Architecture Diagram
+
+The diagram below shows how the key components connect, from a developer code push all the way through to the monitoring metrics.
+
+```mermaid
+flowchart LR
+
+Developer[Developer] --> GitRepo[Git Repository]
+
+GitRepo --> DevOps[Azure DevOps CI/CD]
+
+DevOps --> Infra[Bicep Infrastructure Deployment]
+
+Infra --> AML[Azure ML Workspace]
+
+AML --> Training[Training Pipeline]
+
+Training --> Registry[Model Registry]
+
+Registry --> BatchScoring[Batch Scoring Pipeline]
+
+BatchScoring --> Predictions[Predictions in Blob Storage]
+
+Predictions --> Monitoring[Model Monitoring]
+
+Monitoring --> Metrics[Monitoring Metrics]
+```
+
+### Data Flow
+
+The diagram below traces data from the raw training dataset through inference outputs stored in Azure Blob Storage.
+
+```mermaid
+flowchart LR
+
+TrainingData[Training Dataset] --> BlobTrain[Azure Blob Storage]
+
+BlobTrain --> TrainJob[Azure ML Training Job]
+
+TrainJob --> Model[Trained Model]
+
+Model --> Registry[Azure ML Model Registry]
+
+BatchInput[Batch Input Dataset] --> BatchJob[Azure ML Batch Scoring]
+
+Registry --> BatchJob
+
+BatchJob --> Predictions[Prediction Output]
+
+Predictions --> BlobPred[Azure Blob Storage]
+```
+
+### ML Lifecycle
+
+The full machine learning lifecycle, from raw data collection to observability.
+
+```mermaid
+flowchart TD
+
+DataCollection[Data Collection] --> DataPrep[Data Preparation]
+
+DataPrep --> Training[Model Training]
+
+Training --> Evaluation[Model Evaluation]
+
+Evaluation --> Registry[Model Registry]
+
+Registry --> Inference[Batch Inference]
+
+Inference --> PredictionStore[Prediction Storage]
+
+PredictionStore --> Monitoring[Model Monitoring]
+
+Monitoring --> DriftDetection[Drift Detection]
+
+DriftDetection --> Observability[Observability Dashboards]
+```
+
+### CI/CD Pipeline
+
+Each code push to `main` triggers the following Azure DevOps pipeline stages.
+
+```mermaid
+flowchart LR
+
+CodePush[Code Push] --> Stage1[Code Validation]
+
+Stage1 --> Stage2[Docker Build]
+
+Stage2 --> Stage3[Infrastructure Validation]
+
+Stage3 --> Stage4[Infrastructure Deployment]
+
+Stage4 --> Stage5[Push Docker Image to ACR]
+
+Stage5 --> Stage6[Run Azure ML Job]
+
+Stage6 --> BatchPredictions[Batch Predictions]
+
+BatchPredictions --> Monitoring[Model Monitoring]
+```
+
+### Model Monitoring Architecture
+
+After every batch scoring run, the monitoring script analyses drift and performance and persists the results.
+
+```mermaid
+flowchart TD
+
+BatchScoring[Batch Scoring Job] --> PredictionFile[Predictions File]
+
+PredictionFile --> BlobStorage[Azure Blob Storage]
+
+BlobStorage --> MonitorScript[Monitoring Script]
+
+MonitorScript --> InputDrift[Input Drift Detection]
+
+MonitorScript --> PredictionDrift[Prediction Drift Detection]
+
+MonitorScript --> PerformanceMetrics[Performance Metrics]
+
+InputDrift --> MonitoringMetrics[Monitoring Metrics]
+
+PredictionDrift --> MonitoringMetrics
+
+PerformanceMetrics --> MonitoringMetrics
+
+MonitoringMetrics --> Dashboard[Monitoring Dashboard]
+```
+
+---
+
+## Running the Pipelines
+
+The `azure-pipelines.yml` file runs automatically on every push to `main`. There are also four standalone pipelines for manual use:
+
+| Pipeline | YAML path | Trigger |
+|----------|-----------|---------|
+| `marketing-propensity` | `azure-pipelines.yml` | Automatic on push to `main`, `feature/*`, `bugfix/*` |
+| `Infra` | `pipelines/infra-pipeline.yml` | Manual only |
+| `Train` | `pipelines/train-pipeline.yml` | Manual only |
+| `BatchScore` | `pipelines/batch-score-pipeline.yml` | Manual + weekly Monday 06:00 UTC |
+| `Deploy` | `pipelines/deploy-pipeline.yml` | Manual only |
+
+To trigger a run manually, go to **Azure DevOps → Pipelines**, select the pipeline, and click **Run pipeline**.
 
 ---
 
@@ -547,9 +715,9 @@ Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://dat
 2. Registers `score_data.csv` as an AML data asset (`scoring-data@latest`)
 3. Registers `aml/environment.yml` as a versioned AML environment — on subsequent runs AML detects the version is cached and skips the image build entirely
 4. Registers the `batch_predictions_store` AML datastore (points to the `batch-predictions` blob container)
-5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to blob storage
+5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to the `batch_predictions_store` datastore
 
-The batch scoring AML job runs asynchronously from when it is submitted, but Stage 6 polls for `predictions.csv` (up to 20 minutes) before handing off to Stage 7. Monitor AML job progress in **Azure ML Studio → Jobs**.
+After the AML job completes, Stage 6 registers the job output folder as a versioned AML data asset named **`batch-scoring-predictions`** (version = `$(Build.BuildId)`). Stage 7 consumes this data asset directly via `az ml data download`, which means no blob upload or download hand-off is needed. Monitor AML job progress in **Azure ML Studio → Jobs**.
 
 > **Pre-registering the environment manually** (useful before the first push):
 > ```bash
@@ -561,7 +729,7 @@ The batch scoring AML job runs asynchronously from when it is submitted, but Sta
 > After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
 
 ### Stage 7 — Model Monitoring
-Runs on `main` branch after Stage 6 (BatchPrediction) completes. Runs `src/monitor_model.py`, which:
+Runs on `main` branch after Stage 6 (BatchPrediction) completes. Downloads the **`batch-scoring-predictions`** AML data asset registered by Stage 6 (using `az ml data download --label latest`) to obtain `predictions.csv` without any blob storage hand-off. Then runs `src/monitor_model.py`, which:
 
 1. **Input data drift** — compares numeric feature distributions between the reference dataset (`data/bank_marketing_data.csv`) and the batch input (`data/score_data.csv`) using Population Stability Index (PSI) and the Kolmogorov–Smirnov two-sample test. Categorical features use Jensen–Shannon divergence. A mean PSI below 0.10 is stable; 0.10–0.25 is moderate; ≥ 0.25 is significant drift.
 

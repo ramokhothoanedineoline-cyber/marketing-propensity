@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.41.2.15936",
-      "templateHash": "13260827744398029734"
+      "templateHash": "5339332746480209462"
     }
   },
   "parameters": {
@@ -83,7 +83,8 @@
   },
   "variables": {
     "amlWorkspaceName": "[format('{0}-mlw', parameters('prefix'))]",
-    "amlComputeName": "[format('{0}compute', parameters('prefix'))]"
+    "amlComputeName": "[format('{0}compute', parameters('prefix'))]",
+    "storageBlobDataContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]"
   },
   "resources": [
     {
@@ -117,6 +118,36 @@
       },
       "dependsOn": [
         "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('logAnalyticsName'))]"
+      ]
+    },
+    {
+      "condition": "[not(parameters('skipRoleAssignments'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), variables('amlWorkspaceName'), variables('storageBlobDataContributorRoleId'))]",
+      "properties": {
+        "roleDefinitionId": "[variables('storageBlobDataContributorRoleId')]",
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'amlDeployment'), '2025-04-01').outputs.workspaceMIPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'amlDeployment')]"
+      ]
+    },
+    {
+      "condition": "[not(parameters('skipRoleAssignments'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), variables('amlComputeName'), variables('storageBlobDataContributorRoleId'))]",
+      "properties": {
+        "roleDefinitionId": "[variables('storageBlobDataContributorRoleId')]",
+        "principalId": "[reference(resourceId('Microsoft.Resources/deployments', 'amlDeployment'), '2025-04-01').outputs.computeMIPrincipalId.value]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'amlDeployment')]"
       ]
     },
     {
@@ -484,6 +515,9 @@
           },
           "acrId": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'acrDeployment'), '2025-04-01').outputs.acrId.value]"
+          },
+          "skipRoleAssignments": {
+            "value": "[parameters('skipRoleAssignments')]"
           }
         },
         "template": {
@@ -493,7 +527,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.41.2.15936",
-              "templateHash": "18189450414645519484"
+              "templateHash": "16460705753993081515"
             }
           },
           "parameters": {
@@ -517,7 +551,17 @@
             },
             "acrId": {
               "type": "string"
+            },
+            "skipRoleAssignments": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Set to true when re-deploying on existing infra to skip role assignments that already exist"
+              }
             }
+          },
+          "variables": {
+            "acrPullRoleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]"
           },
           "resources": [
             {
@@ -542,6 +586,9 @@
               "apiVersion": "2023-06-01-preview",
               "name": "[format('{0}/{1}', parameters('workspaceName'), parameters('computeName'))]",
               "location": "[parameters('location')]",
+              "identity": {
+                "type": "SystemAssigned"
+              },
               "properties": {
                 "computeType": "AmlCompute",
                 "properties": {
@@ -557,6 +604,36 @@
               "dependsOn": [
                 "[resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName'))]"
               ]
+            },
+            {
+              "condition": "[not(parameters('skipRoleAssignments'))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', last(split(parameters('acrId'), '/')))]",
+              "name": "[guid(parameters('acrId'), parameters('workspaceName'), 'WorkspaceMI', variables('acrPullRoleDefinitionId'))]",
+              "properties": {
+                "roleDefinitionId": "[variables('acrPullRoleDefinitionId')]",
+                "principalId": "[reference(resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName')), '2023-06-01-preview', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName'))]"
+              ]
+            },
+            {
+              "condition": "[not(parameters('skipRoleAssignments'))]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', last(split(parameters('acrId'), '/')))]",
+              "name": "[guid(parameters('acrId'), parameters('computeName'), 'ComputeMI', variables('acrPullRoleDefinitionId'))]",
+              "properties": {
+                "roleDefinitionId": "[variables('acrPullRoleDefinitionId')]",
+                "principalId": "[reference(resourceId('Microsoft.MachineLearningServices/workspaces/computes', parameters('workspaceName'), parameters('computeName')), '2023-06-01-preview', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.MachineLearningServices/workspaces/computes', parameters('workspaceName'), parameters('computeName'))]"
+              ]
             }
           ],
           "outputs": {
@@ -568,9 +645,17 @@
               "type": "string",
               "value": "[parameters('workspaceName')]"
             },
+            "workspaceMIPrincipalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.MachineLearningServices/workspaces', parameters('workspaceName')), '2023-06-01-preview', 'full').identity.principalId]"
+            },
             "computeName": {
               "type": "string",
               "value": "[parameters('computeName')]"
+            },
+            "computeMIPrincipalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.MachineLearningServices/workspaces/computes', parameters('workspaceName'), parameters('computeName')), '2023-06-01-preview', 'full').identity.principalId]"
             }
           }
         }

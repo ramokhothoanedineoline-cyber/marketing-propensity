@@ -75,7 +75,7 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 JOB_NAME=$(az ml job create \
-                  --file            aml/job_train.yml \
+                  --file            aml/pipeline_train.yml \
                   --workspace-name  $(AML_WORKSPACE_NAME) \
                   --resource-group  $(AZURE_RESOURCE_GROUP) \
                   --query           name -o tsv)
@@ -177,7 +177,7 @@ stages:
               scriptLocation: 'inlineScript'
               inlineScript: |
                 JOB_NAME=$(az ml job create \
-                  --file aml/job_train.yml \
+                  --file aml/pipeline_train.yml \
                   --workspace-name $(AML_WORKSPACE_NAME) \
                   --resource-group $(AZURE_RESOURCE_GROUP) \
                   --subscription $(AZURE_SUBSCRIPTION_ID) \
