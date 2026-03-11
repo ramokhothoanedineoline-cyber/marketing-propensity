@@ -476,13 +476,17 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 echo "=== Uploading data/score_data.csv → batch-input/score_data.csv ==="
+                STORAGE_KEY=$(az storage account keys list \
+                  --account-name   "$(STORAGE_ACCOUNT_NAME)" \
+                  --resource-group "$(AZURE_RESOURCE_GROUP)" \
+                  --query '[0].value' -o tsv)
                 az storage blob upload \
                   --account-name   $(STORAGE_ACCOUNT_NAME) \
                   --container-name batch-input \
                   --name           score_data.csv \
                   --file           data/score_data.csv \
                   --overwrite      true \
-                  --auth-mode      login
+                  --account-key    "$STORAGE_KEY"
                 echo "Upload complete."
 
           - task: AzureCLI@2
@@ -568,16 +572,17 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 set -e
-                # pipeline_batch_score.yml writes to
-                # azureml://datastores/batch_predictions_store/paths/predictions/
-                # which maps to batch-predictions/predictions/predictions.csv in blob.
                 mkdir -p outputs
+                STORAGE_KEY=$(az storage account keys list \
+                  --account-name   "$(STORAGE_ACCOUNT_NAME)" \
+                  --resource-group "$(AZURE_RESOURCE_GROUP)" \
+                  --query '[0].value' -o tsv)
                 az storage blob download \
                   --account-name   $(STORAGE_ACCOUNT_NAME) \
                   --container-name batch-predictions \
                   --name           predictions/predictions.csv \
                   --file           outputs/predictions.csv \
-                  --auth-mode      login
+                  --account-key    "$STORAGE_KEY"
                 echo "predictions.csv downloaded to outputs/predictions.csv"
 
 # =============================================================================
@@ -615,16 +620,17 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                set -e
                 mkdir -p outputs
-                # Stage 6 AML job writes to batch-predictions/predictions/predictions.csv
-                # (fixed path set in pipeline_batch_score.yml outputs.predictions.path).
+                STORAGE_KEY=$(az storage account keys list \
+                  --account-name   "$(STORAGE_ACCOUNT_NAME)" \
+                  --resource-group "$(AZURE_RESOURCE_GROUP)" \
+                  --query '[0].value' -o tsv)
                 az storage blob download \
                   --account-name   $(STORAGE_ACCOUNT_NAME) \
                   --container-name batch-predictions \
                   --name           predictions/predictions.csv \
                   --file           outputs/predictions.csv \
-                  --auth-mode      login \
+                  --account-key    "$STORAGE_KEY" \
                 && echo "predictions.csv ready at outputs/predictions.csv" \
                 || echo "##[warning]predictions.csv not found in blob — monitoring will skip prediction drift."
 
@@ -677,6 +683,10 @@ stages:
               scriptLocation: inlineScript
               inlineScript: |
                 echo "=== Uploading monitoring outputs to monitoring/ prefix ==="
+                STORAGE_KEY=$(az storage account keys list \
+                  --account-name   "$(STORAGE_ACCOUNT_NAME)" \
+                  --resource-group "$(AZURE_RESOURCE_GROUP)" \
+                  --query '[0].value' -o tsv)
                 for FILE in monitoring_outputs/monitoring_metrics_*.json \
                             monitoring_outputs/monitoring_report_*.html; do
                   if [ -f "$FILE" ]; then
@@ -687,7 +697,7 @@ stages:
                       --name           "monitoring/$BASENAME" \
                       --file           "$FILE" \
                       --overwrite      true \
-                      --auth-mode      login
+                      --account-key    "$STORAGE_KEY"
                     echo "Uploaded: monitoring/$BASENAME"
                   fi
                 done
