@@ -37,6 +37,7 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
 10. [Running locally (no Azure)](#running-locally-no-azure)
 11. [Model details](#model-details)
 12. [Troubleshooting](#troubleshooting)
+13. [Sources and references](#sources-and-references)
 
 ---
 
@@ -843,6 +844,7 @@ Outputs:
 | `az ml: command not found` | Azure ML CLI extension not installed on the agent | On the agent machine: `az extension add --name ml --yes` |
 | `models/model.pkl not found` in Stage 3 | Model not trained and committed before pushing | Run `python src/train.py` locally, then `git add models/ && git commit` |
 | `ModuleNotFoundError: No module named 'numpy._core'` in AML job | Model was pickled with numpy ≥ 2.0 but AML environment has numpy < 2.0 | Ensure `aml/environment.yml` pins `numpy` to the same major version used for training |
+| `ModuleNotFoundError: No module named 'numpy._core'` in Stage 7 monitoring | Agent's system Python (e.g. Anaconda) has numpy 1.x; monitoring pip install didn't pin versions | The pipeline now pins `numpy==2.4.3` and `scikit-learn==1.8.0` in the monitoring install step to match `aml/environment.yml` |
 | `InconsistentVersionWarning` for sklearn in AML job | sklearn version mismatch between training and scoring environments | Ensure `aml/environment.yml` pins `scikit-learn` to the exact version used to train the model |
 | Image build failed: `scikit-learn 1.8.0 requires python >=3.11` | `environment.yml` specifies `python=3.10` but scikit-learn 1.8.0 only has conda builds for Python >=3.11 | Change `python=3.10` → `python=3.11` in `aml/environment.yml` and move the four ML packages under a `pip:` subsection |
 | Image build failed: `numpy=2.4.3 does not exist` | numpy 2.4.3 is a pip-only release — conda-forge does not carry it | Move `numpy==2.4.3` (and the other three packages) inside a `pip:` block under `dependencies:` in `environment.yml` |
@@ -866,3 +868,26 @@ You can set these environment variables to avoid passing flags on the command li
 | `AZURE_CLIENT_ID` | `register_model.py` | Service principal application ID |
 | `AZURE_CLIENT_SECRET` | `register_model.py` | Service principal password |
 | `AZURE_TENANT_ID` | `register_model.py` | Azure AD tenant ID |
+
+---
+
+## Sources and References
+
+This project was implemented using Azure MLOps best practices and draws inspiration from the following documentation and example repositories.
+
+### Azure Documentation
+
+- Microsoft. *Azure Machine Learning Documentation*  
+  https://learn.microsoft.com/azure/machine-learning/
+
+- Microsoft. *Azure DevOps Pipelines Documentation*  
+  https://learn.microsoft.com/azure/devops/pipelines/
+
+- Microsoft. *Azure CLI Documentation*  
+  https://learn.microsoft.com/cli/azure/
+
+- Microsoft. *Bicep Infrastructure as Code*  
+  https://learn.microsoft.com/azure/azure-resource-manager/bicep/
+
+- Microsoft. *MLOps v2 on Azure*  
+  https://learn.microsoft.com/azure/architecture/ai-ml/guide/mlops-azure-machine-learning

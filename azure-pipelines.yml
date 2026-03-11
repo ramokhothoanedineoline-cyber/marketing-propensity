@@ -610,7 +610,12 @@ stages:
         steps:
           - script: |
               pip install -q --upgrade pip
-              pip install -q pandas numpy scikit-learn scipy joblib
+              pip install -q \
+                "numpy==2.4.3" \
+                "scikit-learn==1.8.0" \
+                "pandas==2.3.3" \
+                "joblib==1.5.3" \
+                "scipy"
             displayName: 'Install monitoring dependencies'
 
           - task: AzureCLI@2
