@@ -26,9 +26,10 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
    - [Step 11 — Register the pipelines](#step-11--register-the-pipelines)
    - [Step 12 — Run the pipeline](#step-12--run-the-pipeline)
 6. [What the pipeline does](#what-the-pipeline-does)
-7. [Running locally (no Azure)](#running-locally-no-azure)
-8. [Model details](#model-details)
-9. [Troubleshooting](#troubleshooting)
+7. [Model monitoring](#model-monitoring)
+8. [Running locally (no Azure)](#running-locally-no-azure)
+9. [Model details](#model-details)
+10. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -55,12 +56,17 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
   Stage 6: Batch Scoring               ← AML job runs score_batch.py (always runs)
        │
        ▼
-  predictions.csv  →  Azure Blob Storage (batch-predictions container)
+  Stage 7: Model Monitoring            ← monitor_model.py: input drift, prediction drift, performance
+       │
+       ▼
+  monitoring_metrics_<ts>.json  →  Azure Blob Storage (batch-predictions/monitoring/)
+  monitoring_report_<ts>.html   →  Azure Blob Storage (batch-predictions/monitoring/)
 ```
 
 **Key design decisions:**
 - **Idempotent training** — the pipeline checks the AML model registry before training. If a model is already registered, Stages 4 and 5 are skipped automatically. The compute cluster is only used when a new model is needed.
 - Stage 6 (Batch Scoring) **always runs** on every push to `main`, pulling `marketing-propensity@latest` regardless of whether training happened this run.
+- Stage 7 (Model Monitoring) **always runs after Stage 6**, computing input data drift (PSI + KS test), prediction drift, and demonstration performance metrics. Outputs are uploaded to blob storage and published as a DevOps pipeline artifact.
 - The **self-hosted agent** (your Linux machine or a Linux VM) runs the pipeline. Microsoft-hosted agents are not used because the free tier has no parallel jobs.
 - All Azure resources are created automatically by Bicep on the first `git push` to `main`. You do not need to create them manually.
 
@@ -508,12 +514,13 @@ In Azure DevOps → **Pipelines** → **marketing-propensity** — you should se
 | Stage 4: Train Model | ~15 min | Builds the AML conda environment, submits `pipeline_train.yml`, streams until training job completes |
 | Stage 5: Register Model | ~1 min | Registers the trained model from the AML datastore output |
 | Stage 6: Batch Scoring | ~10 min | Submits `pipeline_batch_score.yml` — scores 914 rows on the compute cluster, writes `predictions.csv` to blob storage |
+| Stage 7: Model Monitoring | ~3 min | Downloads predictions, runs `monitor_model.py`, uploads `monitoring_metrics_<ts>.json` and `monitoring_report_<ts>.html` to blob storage |
 
-**On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~15 minutes (Stages 1–3 + 6 only).
+**On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~18 minutes (Stages 1–3 + 6–7 only).
 
-After Stage 4 completes, predictions are in the `batch-predictions` container of your storage account. You can browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `predictions.csv`.
+After Stage 7 completes, monitoring outputs are in the `batch-predictions/monitoring/` prefix of your storage account. Browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `monitoring/`. Predictions themselves are at `batch-predictions/predictions.csv`.
 
-You can also monitor the AML job in **Azure ML Studio** (ml.azure.com) → **Jobs**.
+You can also download the `monitoring-outputs` artifact directly from the Azure DevOps pipeline run page.
 
 ---
 
@@ -542,7 +549,7 @@ Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://dat
 4. Registers the `batch_predictions_store` AML datastore (points to the `batch-predictions` blob container)
 5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to blob storage
 
-The batch scoring AML job runs asynchronously — the DevOps pipeline does not wait for it. Monitor progress in **Azure ML Studio → Jobs**.
+The batch scoring AML job runs asynchronously from when it is submitted, but Stage 6 polls for `predictions.csv` (up to 20 minutes) before handing off to Stage 7. Monitor AML job progress in **Azure ML Studio → Jobs**.
 
 > **Pre-registering the environment manually** (useful before the first push):
 > ```bash
@@ -552,6 +559,35 @@ The batch scoring AML job runs asynchronously — the DevOps pipeline does not w
 >   --workspace-name mktprop-dev-mlw
 > ```
 > After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
+
+### Stage 7 — Model Monitoring
+Runs on `main` branch after Stage 6 (BatchPrediction) completes. Runs `src/monitor_model.py`, which:
+
+1. **Input data drift** — compares numeric feature distributions between the reference dataset (`data/bank_marketing_data.csv`) and the batch input (`data/score_data.csv`) using Population Stability Index (PSI) and the Kolmogorov–Smirnov two-sample test. Categorical features use Jensen–Shannon divergence. A mean PSI below 0.10 is stable; 0.10–0.25 is moderate; ≥ 0.25 is significant drift.
+
+2. **Prediction drift** — analyses the distribution of `propensity_score` values in the latest `predictions.csv` (mean, std, positive rate, percentiles).
+
+3. **Performance monitoring (demonstration)** — loads the registered model from the AML registry, runs inference on the labelled `data/train_data.csv` evaluation set, and computes Accuracy, Precision, Recall, F1, and ROC-AUC. Because real production ground-truth labels are not available in this project, this step uses the local evaluation dataset to demonstrate the pattern.
+
+**Outputs:**
+
+| File | Contents |
+|------|----------|
+| `monitoring_metrics_<timestamp>.json` | Structured JSON: timestamp, input/prediction drift scores, accuracy, ROC-AUC |
+| `monitoring_report_<timestamp>.html` | Self-contained HTML report with per-feature drift table and summary cards |
+
+Both files are uploaded to the `batch-predictions/monitoring/` prefix in your storage account and published as a **DevOps pipeline artifact** (`monitoring-outputs`) for download directly from the pipeline run UI.
+
+**Running monitoring locally:**
+```bash
+python src/monitor_model.py \
+  --reference_data data/bank_marketing_data.csv \
+  --batch_input    data/score_data.csv \
+  --predictions    outputs/predictions.csv \
+  --eval_data      data/train_data.csv \
+  --model_path     models/model.pkl \
+  --output_dir     monitoring_outputs
+```
 
 ---
 
@@ -644,6 +680,8 @@ Outputs:
 | Image build failed: `numpy=2.4.3 does not exist` | numpy 2.4.3 is a pip-only release — conda-forge does not carry it | Move `numpy==2.4.3` (and the other three packages) inside a `pip:` block under `dependencies:` in `environment.yml` |
 | Image build failed (`20_image_build_log.txt`) | Other dependency conflict (e.g. `azureml-core` requires numpy < 2) or invalid base image tag | Remove unused Azure SDK packages from `environment.yml`; use only packages imported by `score_batch.py`; use only pip-based deps for the four ML packages |
 | `Smoke test import error` | Dependencies not installed locally | `pip install -r requirements-local.txt` |
+| `ModuleNotFoundError: scipy` in monitoring stage | scipy not installed locally | `pip install scipy` (the pipeline installs it automatically) |
+| Monitoring outputs missing from blob storage | AML batch scoring job did not finish before the 20-minute wait | Check AML Studio → Jobs for the batch score job status; re-run the pipeline once it completes |
 | AcrPull assignment not found (Stage 2 verify step) | Role assignment was not created by Bicep, or `az resource show` returned empty MI ID | Grant manually: `az role assignment create --assignee <WORKSPACE_MI_PRINCIPAL_ID> --role AcrPull --scope <ACR_RESOURCE_ID>` |
 
 ---

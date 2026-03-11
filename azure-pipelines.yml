@@ -8,6 +8,7 @@
 #   4. Train Model in Azure ML                 — main only, skipped if model already registered
 #   5. Register Model in Azure ML              — main only, skipped if model already registered
 #   6. Batch Prediction Pipeline               — main branch only (always runs)
+#   7. Model Monitoring                        — main branch only, runs after batch scoring
 #
 # Requires variable group: mlops-variables
 
@@ -544,3 +545,175 @@ stages:
                   --only-show-errors)
                 echo "Job submitted: $JOB_NAME"
                 echo "Monitor at: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(AZURE_SUBSCRIPTION_ID)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"
+
+          - task: AzureCLI@2
+            displayName: 'Download predictions from blob storage'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # Wait for the AML batch scoring job to write predictions.csv before
+                # the monitoring stage needs them.  Poll every 30 s for up to 20 min.
+                STORAGE=$(STORAGE_ACCOUNT_NAME)
+                MAX_WAIT=1200
+                ELAPSED=0
+                echo "=== Waiting for predictions.csv in batch-predictions container ==="
+                while true; do
+                  EXISTS=$(az storage blob exists \
+                    --account-name  "$STORAGE" \
+                    --container-name batch-predictions \
+                    --name          predictions.csv \
+                    --auth-mode     login \
+                    --query         exists -o tsv 2>/dev/null || echo "false")
+                  if [ "$EXISTS" = "true" ]; then
+                    echo "predictions.csv found — downloading."
+                    mkdir -p outputs
+                    az storage blob download \
+                      --account-name   "$STORAGE" \
+                      --container-name batch-predictions \
+                      --name           predictions.csv \
+                      --file           outputs/predictions.csv \
+                      --auth-mode      login \
+                      --overwrite      true
+                    break
+                  fi
+                  if [ "$ELAPSED" -ge "$MAX_WAIT" ]; then
+                    echo "##[warning]predictions.csv not found after ${MAX_WAIT}s — monitoring will skip prediction drift."
+                    break
+                  fi
+                  echo "Waiting for predictions.csv … (${ELAPSED}s elapsed)"
+                  sleep 30
+                  ELAPSED=$((ELAPSED + 30))
+                done
+
+# =============================================================================
+# Stage 7 — Model Monitoring
+# Runs after BatchPrediction. Downloads the latest predictions from blob storage
+# (already done in Stage 6 final step), runs monitor_model.py to compute input
+# drift, prediction drift, and demonstration performance metrics, then uploads
+# the JSON metrics file and HTML report to the monitoring/ prefix in blob storage.
+# =============================================================================
+  - stage: ModelMonitoring
+    displayName: 'Model Monitoring'
+    dependsOn: BatchPrediction
+    condition: >
+      and(
+        succeeded('BatchPrediction'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - job: RunMonitoring
+        displayName: 'Compute drift and performance metrics'
+        timeoutInMinutes: 30
+        steps:
+          - script: |
+              pip install -q --upgrade pip
+              pip install -q pandas numpy scikit-learn scipy joblib
+            displayName: 'Install monitoring dependencies'
+
+          - task: AzureCLI@2
+            displayName: 'Download latest predictions from blob storage'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                mkdir -p outputs
+                # Download if not already present from Stage 6
+                if [ ! -f outputs/predictions.csv ]; then
+                  EXISTS=$(az storage blob exists \
+                    --account-name   $(STORAGE_ACCOUNT_NAME) \
+                    --container-name batch-predictions \
+                    --name           predictions.csv \
+                    --auth-mode      login \
+                    --query          exists -o tsv 2>/dev/null || echo "false")
+                  if [ "$EXISTS" = "true" ]; then
+                    az storage blob download \
+                      --account-name   $(STORAGE_ACCOUNT_NAME) \
+                      --container-name batch-predictions \
+                      --name           predictions.csv \
+                      --file           outputs/predictions.csv \
+                      --auth-mode      login \
+                      --overwrite      true
+                    echo "predictions.csv downloaded."
+                  else
+                    echo "##[warning]predictions.csv not found in blob storage — monitoring will run without prediction data."
+                  fi
+                else
+                  echo "predictions.csv already present."
+                fi
+
+          - task: AzureCLI@2
+            displayName: 'Download model artifact from AML'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az extension show --name ml &>/dev/null || az extension add --name ml --yes --only-show-errors
+                # Download the latest registered model to models/model.pkl
+                mkdir -p models
+                LATEST_VER=$(az ml model list \
+                  --name           marketing-propensity \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --query          "[0].version" -o tsv 2>/dev/null || echo "")
+                if [ -n "$LATEST_VER" ]; then
+                  az ml model download \
+                    --name           marketing-propensity \
+                    --version        "$LATEST_VER" \
+                    --download-path  models_download \
+                    --resource-group $(AZURE_RESOURCE_GROUP) \
+                    --workspace-name $(AML_WORKSPACE_NAME) \
+                    --only-show-errors
+                  # The download produces models_download/marketing-propensity/model.pkl
+                  find models_download -name "model.pkl" -exec cp {} models/model.pkl \;
+                  echo "Model downloaded (version $LATEST_VER)."
+                else
+                  echo "##[warning]No registered model found — performance monitoring will be skipped."
+                fi
+
+          - script: |
+              echo "=== Running model monitoring ==="
+              python src/monitor_model.py \
+                --reference_data data/bank_marketing_data.csv \
+                --batch_input    data/score_data.csv \
+                --predictions    outputs/predictions.csv \
+                --eval_data      data/train_data.csv \
+                --model_path     models/model.pkl \
+                --output_dir     monitoring_outputs
+            displayName: 'Run monitor_model.py'
+
+          - task: AzureCLI@2
+            displayName: 'Upload monitoring outputs to blob storage'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                echo "=== Uploading monitoring outputs to monitoring/ prefix ==="
+                for FILE in monitoring_outputs/monitoring_metrics_*.json \
+                            monitoring_outputs/monitoring_report_*.html; do
+                  if [ -f "$FILE" ]; then
+                    BASENAME=$(basename "$FILE")
+                    az storage blob upload \
+                      --account-name   $(STORAGE_ACCOUNT_NAME) \
+                      --container-name batch-predictions \
+                      --name           "monitoring/$BASENAME" \
+                      --file           "$FILE" \
+                      --overwrite      true \
+                      --auth-mode      login
+                    echo "Uploaded: monitoring/$BASENAME"
+                  fi
+                done
+                echo "Monitoring outputs upload complete."
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish monitoring outputs as pipeline artifact'
+            condition: always()
+            inputs:
+              targetPath: monitoring_outputs
+              artifact: monitoring-outputs
+              publishLocation: pipeline
