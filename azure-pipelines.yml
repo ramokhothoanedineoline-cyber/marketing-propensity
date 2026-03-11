@@ -535,7 +535,7 @@ stages:
                   --only-show-errors || echo "Datastore already registered — skipping."
 
           - task: AzureCLI@2
-            displayName: 'Submit AML batch scoring job'
+            displayName: 'Submit AML batch scoring job and wait for completion'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
@@ -543,6 +543,7 @@ stages:
               inlineScript: |
                 set -e
                 echo "=== Submitting aml/pipeline_batch_score.yml to Azure ML ==="
+                # Submit and stream — pipeline blocks here until the AML job finishes.
                 JOB_NAME=$(az ml job create \
                   --file           aml/pipeline_batch_score.yml \
                   --workspace-name $(AML_WORKSPACE_NAME) \
@@ -550,48 +551,56 @@ stages:
                   --query          name -o tsv \
                   --only-show-errors)
                 echo "Job submitted: $JOB_NAME"
-                echo "Monitor at: https://ml.azure.com/runs/$JOB_NAME?wsid=/subscriptions/$(AZURE_SUBSCRIPTION_ID)/resourcegroups/$(AZURE_RESOURCE_GROUP)/workspaces/$(AML_WORKSPACE_NAME)"
+                echo "##vso[task.setvariable variable=BATCH_JOB_NAME]$JOB_NAME"
+                echo "Streaming job logs (waiting for completion)..."
+                az ml job stream \
+                  --name           "$JOB_NAME" \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors
+                echo "Batch scoring job completed: $JOB_NAME"
 
           - task: AzureCLI@2
-            displayName: 'Download predictions from blob storage'
+            displayName: 'Download predictions and upload to blob storage root'
             inputs:
               azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
-                # Wait for the AML batch scoring job to write predictions.csv before
-                # the monitoring stage needs them.  Poll every 30 s for up to 20 min.
-                STORAGE=$(STORAGE_ACCOUNT_NAME)
-                MAX_WAIT=1200
-                ELAPSED=0
-                echo "=== Waiting for predictions.csv in batch-predictions container ==="
-                while true; do
-                  EXISTS=$(az storage blob exists \
-                    --account-name  "$STORAGE" \
-                    --container-name batch-predictions \
-                    --name          predictions.csv \
-                    --auth-mode     login \
-                    --query         exists -o tsv 2>/dev/null || echo "false")
-                  if [ "$EXISTS" = "true" ]; then
-                    echo "predictions.csv found — downloading."
-                    mkdir -p outputs
-                    az storage blob download \
-                      --account-name   "$STORAGE" \
-                      --container-name batch-predictions \
-                      --name           predictions.csv \
-                      --file           outputs/predictions.csv \
-                      --auth-mode      login \
-                      --overwrite      true
-                    break
-                  fi
-                  if [ "$ELAPSED" -ge "$MAX_WAIT" ]; then
-                    echo "##[warning]predictions.csv not found after ${MAX_WAIT}s — monitoring will skip prediction drift."
-                    break
-                  fi
-                  echo "Waiting for predictions.csv … (${ELAPSED}s elapsed)"
-                  sleep 30
-                  ELAPSED=$((ELAPSED + 30))
-                done
+                set -e
+                # Download all outputs from the completed AML job to a local folder.
+                # AML writes predictions.csv to an auto-generated subdirectory inside the
+                # datastore; az ml job download fetches it to a predictable local path.
+                mkdir -p job_outputs
+                az ml job download \
+                  --name           "$(BATCH_JOB_NAME)" \
+                  --output-name    predictions \
+                  --download-path  job_outputs \
+                  --workspace-name $(AML_WORKSPACE_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --only-show-errors
+
+                # Find predictions.csv wherever it landed inside the download folder
+                PRED_FILE=$(find job_outputs -name "predictions.csv" | head -1)
+                if [ -z "$PRED_FILE" ]; then
+                  echo "##[warning]predictions.csv not found in job outputs — monitoring will skip prediction drift."
+                  exit 0
+                fi
+                echo "Found: $PRED_FILE"
+
+                # Copy locally for Stage 7 (same agent workspace)
+                mkdir -p outputs
+                cp "$PRED_FILE" outputs/predictions.csv
+
+                # Upload to the container root so it is always at a known path
+                az storage blob upload \
+                  --account-name   $(STORAGE_ACCOUNT_NAME) \
+                  --container-name batch-predictions \
+                  --name           predictions.csv \
+                  --file           outputs/predictions.csv \
+                  --overwrite      true \
+                  --auth-mode      login
+                echo "predictions.csv uploaded to batch-predictions/predictions.csv"
 
 # =============================================================================
 # Stage 7 — Model Monitoring
@@ -626,29 +635,21 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
+                # Stage 6 uploads predictions.csv to the container root after the AML
+                # job finishes. Download it here in case Stage 7 runs on a fresh workspace.
                 mkdir -p outputs
-                # Download if not already present from Stage 6
                 if [ ! -f outputs/predictions.csv ]; then
-                  EXISTS=$(az storage blob exists \
+                  az storage blob download \
                     --account-name   $(STORAGE_ACCOUNT_NAME) \
                     --container-name batch-predictions \
                     --name           predictions.csv \
+                    --file           outputs/predictions.csv \
                     --auth-mode      login \
-                    --query          exists -o tsv 2>/dev/null || echo "false")
-                  if [ "$EXISTS" = "true" ]; then
-                    az storage blob download \
-                      --account-name   $(STORAGE_ACCOUNT_NAME) \
-                      --container-name batch-predictions \
-                      --name           predictions.csv \
-                      --file           outputs/predictions.csv \
-                      --auth-mode      login \
-                      --overwrite      true
-                    echo "predictions.csv downloaded."
-                  else
-                    echo "##[warning]predictions.csv not found in blob storage — monitoring will run without prediction data."
-                  fi
+                    --overwrite      true 2>/dev/null \
+                  && echo "predictions.csv downloaded from blob storage." \
+                  || echo "##[warning]predictions.csv not found in blob storage — monitoring will skip prediction drift."
                 else
-                  echo "predictions.csv already present."
+                  echo "predictions.csv already present in workspace."
                 fi
 
           - task: AzureCLI@2
