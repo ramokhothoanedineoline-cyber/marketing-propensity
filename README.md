@@ -14,7 +14,6 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
    - [Data flow](#data-flow)
    - [ML lifecycle](#ml-lifecycle)
    - [CI/CD pipeline](#cicd-pipeline)
-   - [Model monitoring architecture](#model-monitoring-architecture)
 3. [Repository structure](#repository-structure)
 4. [Prerequisites](#prerequisites)
 5. [Windows setup notes](#windows-setup-notes)
@@ -33,7 +32,7 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
    - [Step 12 — Run the pipeline](#step-12--run-the-pipeline)
 7. [Running the pipelines](#running-the-pipelines)
 8. [What the pipeline does](#what-the-pipeline-does)
-9. [Model monitoring](#model-monitoring)
+9. [Planned model monitoring architecture](#planned-model-monitoring-architecture)
 10. [Running locally (no Azure)](#running-locally-no-azure)
 11. [Model details](#model-details)
 12. [Troubleshooting](#troubleshooting)
@@ -64,17 +63,12 @@ Infrastructure is provisioned with Bicep; the full CI/CD pipeline is orchestrate
   Stage 6: Batch Scoring               ← AML job runs score_batch.py (always runs)
        │
        ▼
-  Stage 7: Model Monitoring            ← monitor_model.py: input drift, prediction drift, performance
-       │
-       ▼
-  monitoring_metrics_<ts>.json  →  Azure Blob Storage (batch-predictions/monitoring/)
-  monitoring_report_<ts>.html   →  Azure Blob Storage (batch-predictions/monitoring/)
+  predictions.csv  →  Azure Blob Storage (batch-predictions/predictions/predictions.csv)
 ```
 
 **Key design decisions:**
 - **Idempotent training** — the pipeline checks the AML model registry before training. If a model is already registered, Stages 4 and 5 are skipped automatically. The compute cluster is only used when a new model is needed.
 - Stage 6 (Batch Scoring) **always runs** on every push to `main`, pulling `marketing-propensity@latest` regardless of whether training happened this run.
-- Stage 7 (Model Monitoring) **always runs after Stage 6**, computing input data drift (PSI + KS test), prediction drift, and demonstration performance metrics. Outputs are uploaded to blob storage and published as a DevOps pipeline artifact.
 - The **self-hosted agent** (your Linux machine or a Linux VM) runs the pipeline. Microsoft-hosted agents are not used because the free tier has no parallel jobs.
 - All Azure resources are created automatically by Bicep on the first `git push` to `main`. You do not need to create them manually.
 
@@ -87,7 +81,7 @@ This project is an end-to-end MLOps reference implementation on Azure for a bina
 - **Infrastructure as code** — all Azure resources are provisioned with Bicep and deployed automatically by the CI/CD pipeline.
 - **Automated training** — the pipeline trains in Azure ML only when no model is registered; subsequent pushes skip training and go straight to scoring.
 - **Batch inference** — every push to `main` runs `score_batch.py` on the AML compute cluster and writes `predictions.csv` to blob storage.
-- **Model monitoring** — every scoring run is followed immediately by an automated drift analysis (PSI, KS test, Jensen-Shannon divergence) and performance check.
+- **Model monitoring** — monitoring is designed and documented; see [Planned Model Monitoring Architecture](#planned-model-monitoring-architecture) for the intended approach using Azure-native tooling.
 
 ---
 
@@ -115,10 +109,6 @@ Training --> Registry[Model Registry]
 Registry --> BatchScoring[Batch Scoring Pipeline]
 
 BatchScoring --> Predictions[Predictions in Blob Storage]
-
-Predictions --> Monitoring[Model Monitoring]
-
-Monitoring --> Metrics[Monitoring Metrics]
 ```
 
 ### Data Flow
@@ -163,12 +153,6 @@ Evaluation --> Registry[Model Registry]
 Registry --> Inference[Batch Inference]
 
 Inference --> PredictionStore[Prediction Storage]
-
-PredictionStore --> Monitoring[Model Monitoring]
-
-Monitoring --> DriftDetection[Drift Detection]
-
-DriftDetection --> Observability[Observability Dashboards]
 ```
 
 ### CI/CD Pipeline
@@ -191,37 +175,9 @@ Stage4 --> Stage5[Push Docker Image to ACR]
 Stage5 --> Stage6[Run Azure ML Job]
 
 Stage6 --> BatchPredictions[Batch Predictions]
-
-BatchPredictions --> Monitoring[Model Monitoring]
 ```
 
-### Model Monitoring Architecture
-
-After every batch scoring run, the monitoring script analyses drift and performance and persists the results.
-
-```mermaid
-flowchart TD
-
-BatchScoring[Batch Scoring Job] --> PredictionFile[Predictions File]
-
-PredictionFile --> BlobStorage[Azure Blob Storage]
-
-BlobStorage --> MonitorScript[Monitoring Script]
-
-MonitorScript --> InputDrift[Input Drift Detection]
-
-MonitorScript --> PredictionDrift[Prediction Drift Detection]
-
-MonitorScript --> PerformanceMetrics[Performance Metrics]
-
-InputDrift --> MonitoringMetrics[Monitoring Metrics]
-
-PredictionDrift --> MonitoringMetrics
-
-PerformanceMetrics --> MonitoringMetrics
-
-MonitoringMetrics --> Dashboard[Monitoring Dashboard]
-```
+> Model monitoring is designed but not yet implemented. See [Planned Model Monitoring Architecture](#planned-model-monitoring-architecture) for the intended approach.
 
 ---
 
@@ -683,13 +639,10 @@ In Azure DevOps → **Pipelines** → **marketing-propensity** — you should se
 | Stage 4: Train Model | ~15 min | Builds the AML conda environment, submits `pipeline_train.yml`, streams until training job completes |
 | Stage 5: Register Model | ~1 min | Registers the trained model from the AML datastore output |
 | Stage 6: Batch Scoring | ~10 min | Submits `pipeline_batch_score.yml` — scores 914 rows on the compute cluster, writes `predictions.csv` to blob storage |
-| Stage 7: Model Monitoring | ~3 min | Downloads predictions, runs `monitor_model.py`, uploads `monitoring_metrics_<ts>.json` and `monitoring_report_<ts>.html` to blob storage |
 
-**On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~18 minutes (Stages 1–3 + 6–7 only).
+**On subsequent runs** (model already registered): Stages 4 and 5 are skipped automatically. Total time is ~15 minutes (Stages 1–3 + 6 only).
 
-After Stage 7 completes, monitoring outputs are in the `batch-predictions/monitoring/` prefix of your storage account. Browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `monitoring/`. Predictions are at `batch-predictions/predictions/predictions.csv`.
-
-You can also download the `monitoring-outputs` artifact directly from the Azure DevOps pipeline run page.
+After Stage 6 completes, predictions are at `batch-predictions/predictions/predictions.csv` in blob storage. Browse them in the Azure portal: **Storage account** → **Containers** → `batch-predictions` → `predictions/`.
 
 ---
 
@@ -718,7 +671,7 @@ Runs only after Stage 4 succeeds. Calls `az ml model create --path azureml://dat
 4. Registers the `batch_predictions_store` AML datastore (points to the `batch-predictions` blob container)
 5. Submits `aml/pipeline_batch_score.yml` as an AML pipeline job, which runs `score_batch.py` on the compute cluster using `marketing-propensity@latest`, and writes `predictions.csv` to the `batch_predictions_store` datastore
 
-After the AML job completes, `predictions.csv` is available at `batch-predictions/predictions/predictions.csv` in blob storage — the output path is fixed in `pipeline_batch_score.yml` (`outputs.predictions.path: azureml://datastores/batch_predictions_store/paths/predictions/`). Stage 7 downloads it directly from that known path. Monitor AML job progress in **Azure ML Studio → Jobs**.
+After the AML job completes, `predictions.csv` is available at `batch-predictions/predictions/predictions.csv` in blob storage. Monitor AML job progress in **Azure ML Studio → Jobs**.
 
 > **Pre-registering the environment manually** (useful before the first push):
 > ```bash
@@ -729,34 +682,60 @@ After the AML job completes, `predictions.csv` is available at `batch-prediction
 > ```
 > After the first registration, all jobs reference `azureml:marketing-propensity-env@latest` and reuse the cached Docker image. Bump `version:` in `environment.yml` only when dependencies change.
 
-### Stage 7 — Model Monitoring
-Runs on `main` branch after Stage 6 (BatchPrediction) completes. Downloads `predictions.csv` from the fixed blob path `batch-predictions/predictions/predictions.csv` and runs `src/monitor_model.py`, which:
+---
 
-1. **Input data drift** — compares numeric feature distributions between the reference dataset (`data/bank_marketing_data.csv`) and the batch input (`data/score_data.csv`) using Population Stability Index (PSI) and the Kolmogorov–Smirnov two-sample test. Categorical features use Jensen–Shannon divergence. A mean PSI below 0.10 is stable; 0.10–0.25 is moderate; ≥ 0.25 is significant drift.
+## Planned Model Monitoring Architecture
 
-2. **Prediction drift** — analyses the distribution of `propensity_score` values in the latest `predictions.csv` (mean, std, positive rate, percentiles).
+Model monitoring was **designed but not implemented** in this submission due to time constraints. The intended production approach is outlined below.
 
-3. **Performance monitoring (demonstration)** — loads the registered model from the AML registry, runs inference on the labelled `data/train_data.csv` evaluation set, and computes Accuracy, Precision, Recall, F1, and ROC-AUC. Because real production ground-truth labels are not available in this project, this step uses the local evaluation dataset to demonstrate the pattern.
+### Monitoring Strategy
 
-**Outputs:**
+Monitoring would be implemented using Azure-native tooling rather than a custom Python script, providing a more robust and maintainable solution:
 
-| File | Contents |
-|------|----------|
-| `monitoring_metrics_<timestamp>.json` | Structured JSON: timestamp, input/prediction drift scores, accuracy, ROC-AUC |
-| `monitoring_report_<timestamp>.html` | Self-contained HTML report with per-feature drift table and summary cards |
+| Tool | Purpose |
+|------|---------|
+| **Azure ML Model Monitoring** | Built-in data drift detection and prediction distribution tracking |
+| **Azure Application Insights** | Real-time telemetry, latency tracking, and custom metric logging |
+| **Azure Log Analytics** | Centralised log aggregation across all pipeline stages |
+| **Azure Monitor Alerts** | Threshold-based alerts for drift scores and performance degradation |
 
-Both files are uploaded to the `batch-predictions/monitoring/` prefix in your storage account and published as a **DevOps pipeline artifact** (`monitoring-outputs`) for download directly from the pipeline run UI.
+### Metrics to Track
 
-**Running monitoring locally:**
-```bash
-python src/monitor_model.py \
-  --reference_data data/bank_marketing_data.csv \
-  --batch_input    data/score_data.csv \
-  --predictions    outputs/predictions.csv \
-  --eval_data      data/train_data.csv \
-  --model_path     models/model.pkl \
-  --output_dir     monitoring_outputs
+- **Input data drift** — compare feature distributions between training reference data and each new batch input using statistical tests (Kolmogorov–Smirnov for numeric features, chi-squared for categorical features)
+- **Prediction distribution drift** — track the distribution of `propensity_score` values across batch runs to detect model degradation
+- **Model performance** — when ground-truth labels become available (e.g. after a campaign closes), compute Accuracy, Precision, Recall, F1, and ROC-AUC against actuals
+
+### Implementation Plan
+
 ```
+Batch Scoring Job completes
+        |
+        v
+Log predictions + feature statistics to Application Insights
+        |
+        v
+Azure ML Model Monitoring job (scheduled)
+  - computes drift scores vs. registered baseline dataset
+  - writes metrics to Log Analytics workspace
+        |
+        v
+Azure Monitor alerts trigger on:
+  - mean PSI drift score > 0.25
+  - positive prediction rate shift > 10 percentage points
+  - ROC-AUC degradation > 5 percentage points (when ground truth available)
+        |
+        v
+Azure Monitor Dashboard — drift trends, prediction distributions, alert history
+```
+
+### Why Azure-Native Over Custom Script
+
+A custom `monitor_model.py` was initially developed but removed because:
+- It introduced hard version dependencies (`numpy==2.4.3`, `scikit-learn==1.8.0`) that conflicted with the agent's Anaconda environment
+- It unpickled the model at monitoring time, creating a coupling between the monitoring stage and the training artefact version
+- Azure ML's built-in monitoring handles drift detection without requiring a custom script or model pickle
+
+Azure ML Model Monitoring is the recommended approach for production: it runs as a scheduled AML job, uses the registered baseline dataset automatically, and integrates natively with Azure Monitor.
 
 ---
 
@@ -844,14 +823,11 @@ Outputs:
 | `az ml: command not found` | Azure ML CLI extension not installed on the agent | On the agent machine: `az extension add --name ml --yes` |
 | `models/model.pkl not found` in Stage 3 | Model not trained and committed before pushing | Run `python src/train.py` locally, then `git add models/ && git commit` |
 | `ModuleNotFoundError: No module named 'numpy._core'` in AML job | Model was pickled with numpy ≥ 2.0 but AML environment has numpy < 2.0 | Ensure `aml/environment.yml` pins `numpy` to the same major version used for training |
-| `ModuleNotFoundError: No module named 'numpy._core'` in Stage 7 monitoring | Agent's system Python (e.g. Anaconda) has numpy 1.x; monitoring pip install didn't pin versions | The pipeline now pins `numpy==2.4.3` and `scikit-learn==1.8.0` in the monitoring install step to match `aml/environment.yml` |
 | `InconsistentVersionWarning` for sklearn in AML job | sklearn version mismatch between training and scoring environments | Ensure `aml/environment.yml` pins `scikit-learn` to the exact version used to train the model |
 | Image build failed: `scikit-learn 1.8.0 requires python >=3.11` | `environment.yml` specifies `python=3.10` but scikit-learn 1.8.0 only has conda builds for Python >=3.11 | Change `python=3.10` → `python=3.11` in `aml/environment.yml` and move the four ML packages under a `pip:` subsection |
 | Image build failed: `numpy=2.4.3 does not exist` | numpy 2.4.3 is a pip-only release — conda-forge does not carry it | Move `numpy==2.4.3` (and the other three packages) inside a `pip:` block under `dependencies:` in `environment.yml` |
 | Image build failed (`20_image_build_log.txt`) | Other dependency conflict (e.g. `azureml-core` requires numpy < 2) or invalid base image tag | Remove unused Azure SDK packages from `environment.yml`; use only packages imported by `score_batch.py`; use only pip-based deps for the four ML packages |
 | `Smoke test import error` | Dependencies not installed locally | `pip install -r requirements-local.txt` |
-| `ModuleNotFoundError: scipy` in monitoring stage | scipy not installed locally | `pip install scipy` (the pipeline installs it automatically) |
-| Monitoring outputs missing from blob storage | AML batch scoring job did not finish before the 20-minute wait | Check AML Studio → Jobs for the batch score job status; re-run the pipeline once it completes |
 | AcrPull assignment not found (Stage 2 verify step) | Role assignment was not created by Bicep, or `az resource show` returned empty MI ID | Grant manually: `az role assignment create --assignee <WORKSPACE_MI_PRINCIPAL_ID> --role AcrPull --scope <ACR_RESOURCE_ID>` |
 
 ---
@@ -892,11 +868,11 @@ This project was implemented using Azure MLOps best practices and draws inspirat
 - Microsoft. *MLOps v2 on Azure*  
   https://learn.microsoft.com/azure/architecture/ai-ml/guide/mlops-azure-machine-learning
 
-### AI Tools Contribution
+### AI Tools use
 
 AI-assisted development tools were occasionally used during this project as productivity aids.
 
-Their use was limited to supporting tasks such as:
+It was used to supporting tasks such as:
 - improving documentation clarity
 - suggesting wording for README sections
 - generating draft architecture diagrams
