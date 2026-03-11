@@ -78,7 +78,13 @@ stages:
           - script: |
               flake8 src/ --max-line-length=120 --ignore=E501,W503
             displayName: 'Lint — flake8 on src/'
-            continueOnError: true
+            continueOnError: false
+
+          - script: |
+              pip install -q ruff
+              ruff check src/ --select E,F,W,I --ignore E501
+            displayName: 'Lint — ruff on src/'
+            continueOnError: false
 
           - script: |
               echo "=== Syntax check: all Python source files ==="

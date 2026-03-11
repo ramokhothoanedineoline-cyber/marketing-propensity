@@ -28,7 +28,7 @@ import os
 import sys
 from pathlib import Path
 
-from azure.ai.ml import MLClient, Input, Output, command
+from azure.ai.ml import Input, MLClient, Output, command
 from azure.ai.ml.constants import AssetTypes, InputOutputModes
 from azure.ai.ml.dsl import pipeline
 from azure.identity import DefaultAzureCredential

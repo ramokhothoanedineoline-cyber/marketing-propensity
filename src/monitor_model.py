@@ -25,7 +25,6 @@ Usage:
 import argparse
 import json
 import os
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -131,8 +130,7 @@ def _psi_score(reference: np.ndarray, current: np.ndarray, buckets: int = 10) ->
     if len(ref_clean) == 0 or len(cur_clean) == 0:
         return 0.0
 
-    # Build bucket edges from combined range
-    combined = np.concatenate([ref_clean, cur_clean])
+    # Build bucket edges from reference distribution percentiles
     bin_edges = np.percentile(ref_clean, np.linspace(0, 100, buckets + 1))
     bin_edges = np.unique(bin_edges)  # remove duplicates from constant distributions
     if len(bin_edges) < 2:
@@ -300,10 +298,10 @@ def compute_performance_metrics(
     """
     from sklearn.metrics import (
         accuracy_score,
+        f1_score,
         precision_score,
         recall_score,
         roc_auc_score,
-        f1_score,
     )
 
     df = eval_df.copy()
