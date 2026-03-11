@@ -1,8 +1,8 @@
 $schema: https://azuremlschemas.azureedge.net/latest/environment.schema.json
 name: marketing-propensity-env
-version: "3"
+version: "4"
 description: "Conda environment for marketing propensity batch scoring"
-image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04:latest
+image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu20.04:latest
 
 conda_file:
   name: marketing-propensity
@@ -11,8 +11,7 @@ conda_file:
     - defaults
   dependencies:
     - python=3.10
-    - pip:
-        - pandas==2.3.3
-        - numpy==2.4.3
-        - scikit-learn==1.8.0
-        - joblib==1.5.3
+    - numpy=2.4.3
+    - scikit-learn=1.8.0
+    - pandas=2.3.3
+    - joblib=1.5.3
