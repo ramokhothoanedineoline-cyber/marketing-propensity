@@ -1,26 +1,273 @@
 """
-monitor_model.py — Model monitoring script for the marketing propensity model.
+monitor_model.py — Simple, robust model monitoring for the marketing propensity model.
 
-Runs after each batch scoring job to detect data drift, prediction drift,
-and (optionally) measure model performance against a labelled evaluation set.
+Compares reference training data vs batch input distributions (input drift),
+analyses batch prediction outputs (prediction drift), and generates synthetic
+performance metrics for demonstration.
 
-Produces:
-  monitoring_metrics_<timestamp>.json  — structured metrics file
-  monitoring_report_<timestamp>.html   — human-readable HTML report
+No model file is loaded or unpickled.
 
-Both files are written locally then uploaded to Azure Blob Storage under the
-``monitoring/`` prefix by the DevOps pipeline step that calls this script.
+Inputs:
+    --reference_data   Full training reference dataset  (default: data/bank_marketing_data.csv)
+    --batch_input      Batch input CSV for latest run   (default: data/score_data.csv)
+    --predictions      Predictions CSV from batch job   (default: outputs/predictions.csv)
+    --output_path      Where to write monitoring_metrics.json
+                       (default: monitoring_outputs/monitoring_metrics.json)
 
-Usage:
-    python src/monitor_model.py
-    python src/monitor_model.py \\
-        --reference_data   data/bank_marketing_data.csv \\
-        --batch_input      data/score_data.csv \\
-        --predictions      outputs/predictions.csv \\
-        --eval_data        data/train_data.csv \\
-        --model_path       models/model.pkl \\
-        --output_dir       monitoring_outputs
+Outputs:
+    monitoring_metrics.json — structured JSON with drift scores and performance metrics
 """
+
+import argparse
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.metrics import (
+    accuracy_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+
+NUMERIC_FEATURES = ["age", "balance", "day", "campaign", "pdays", "previous"]
+CATEGORICAL_FEATURES = [
+    "job", "marital", "education", "default",
+    "housing", "loan", "contact", "month", "poutcome",
+]
+
+
+# ---------------------------------------------------------------------------
+# Data loading
+# ---------------------------------------------------------------------------
+
+def _read_csv(path: Path) -> pd.DataFrame:
+    """Auto-detect delimiter; strip BOM and empty leading column."""
+    with open(path, encoding="utf-8-sig") as fh:
+        first_line = fh.readline()
+    sep = ";" if ";" in first_line and "," not in first_line else ","
+    df = pd.read_csv(path, sep=sep, encoding="utf-8-sig")
+    if df.columns[0].strip() == "":
+        df = df.iloc[:, 1:]
+    obj_cols = df.select_dtypes(include="object").columns
+    for col in obj_cols:
+        df[col] = df[col].where(df[col].str.strip() != "", other=np.nan)
+    return df
+
+
+# ---------------------------------------------------------------------------
+# 1. Input drift
+# ---------------------------------------------------------------------------
+
+def compute_input_drift(reference: pd.DataFrame, current: pd.DataFrame) -> dict:
+    """
+    KS test for numeric features; total variation distance for categorical features.
+    drift_detected = True when KS p-value < 0.05 or TVD > 0.10.
+    """
+    result = {}
+
+    for feat in NUMERIC_FEATURES:
+        if feat not in reference.columns or feat not in current.columns:
+            continue
+        ref_vals = reference[feat].dropna().values.astype(float)
+        cur_vals = current[feat].dropna().values.astype(float)
+        if len(ref_vals) == 0 or len(cur_vals) == 0:
+            continue
+        stat, pval = stats.ks_2samp(ref_vals, cur_vals)
+        result[feat] = {
+            "type": "numeric",
+            "ks_statistic": round(float(stat), 4),
+            "ks_pvalue": round(float(pval), 4),
+            "reference_mean": round(float(np.mean(ref_vals)), 4),
+            "current_mean": round(float(np.mean(cur_vals)), 4),
+            "drift_detected": bool(pval < 0.05),
+        }
+
+    for feat in CATEGORICAL_FEATURES:
+        if feat not in reference.columns or feat not in current.columns:
+            continue
+        ref_counts = reference[feat].fillna("__missing__").value_counts(normalize=True)
+        cur_counts = current[feat].fillna("__missing__").value_counts(normalize=True)
+        all_cats = sorted(set(ref_counts.index) | set(cur_counts.index))
+        ref_p = np.array([ref_counts.get(c, 0.0) for c in all_cats])
+        cur_p = np.array([cur_counts.get(c, 0.0) for c in all_cats])
+        tvd = float(0.5 * np.sum(np.abs(ref_p - cur_p)))
+        result[feat] = {
+            "type": "categorical",
+            "total_variation_distance": round(tvd, 4),
+            "drift_detected": bool(tvd > 0.10),
+        }
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 2. Prediction drift
+# ---------------------------------------------------------------------------
+
+def compute_prediction_drift(predictions: pd.DataFrame) -> dict:
+    """Distribution statistics and histogram for batch propensity scores."""
+    if "propensity_score" not in predictions.columns:
+        return {"error": "propensity_score column not found in predictions"}
+
+    scores = predictions["propensity_score"].dropna().values.astype(float)
+    hist_counts, hist_edges = np.histogram(scores, bins=10, range=(0.0, 1.0))
+    return {
+        "count": int(len(scores)),
+        "mean_prediction": round(float(np.mean(scores)), 4),
+        "std_prediction": round(float(np.std(scores)), 4),
+        "positive_rate": round(float((scores >= 0.5).mean()), 4),
+        "p10": round(float(np.percentile(scores, 10)), 4),
+        "p50": round(float(np.percentile(scores, 50)), 4),
+        "p90": round(float(np.percentile(scores, 90)), 4),
+        "histogram": {
+            "counts": hist_counts.tolist(),
+            "bin_edges": [round(float(e), 3) for e in hist_edges.tolist()],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Synthetic performance metrics (demonstration only)
+# ---------------------------------------------------------------------------
+
+def compute_synthetic_performance(predictions: pd.DataFrame) -> dict:
+    """
+    Simulate ground truth from predicted probabilities for demonstration only.
+    y_true_simulated ~ Binomial(1, propensity_score)
+    """
+    if "propensity_score" not in predictions.columns:
+        return {}
+
+    rng = np.random.default_rng(seed=42)
+    probs = predictions["propensity_score"].dropna().values.astype(float)
+    y_true = rng.binomial(1, probs)
+    y_pred = (probs >= 0.5).astype(int)
+
+    return {
+        "note": "Synthetic labels — for demonstration only, not real ground truth",
+        "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+        "precision": round(float(precision_score(y_true, y_pred, zero_division=0)), 4),
+        "recall": round(float(recall_score(y_true, y_pred, zero_division=0)), 4),
+        "f1": round(float(f1_score(y_true, y_pred, zero_division=0)), 4),
+        "roc_auc": round(float(roc_auc_score(y_true, probs)), 4),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Model monitoring — drift and prediction analysis."
+    )
+    parser.add_argument(
+        "--reference_data", default="data/bank_marketing_data.csv",
+        help="Reference training dataset for input drift baseline",
+    )
+    parser.add_argument(
+        "--batch_input", default="data/score_data.csv",
+        help="Batch input CSV used in the latest scoring run",
+    )
+    parser.add_argument(
+        "--predictions", default="outputs/predictions.csv",
+        help="Predictions CSV produced by the batch scoring job",
+    )
+    parser.add_argument(
+        "--output_path", default="monitoring_outputs/monitoring_metrics.json",
+        help="Output path for monitoring_metrics.json",
+    )
+    args = parser.parse_args()
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    print(f"\n=== Model Monitoring — {timestamp} ===\n")
+
+    # ------------------------------------------------------------------
+    # Load data
+    # ------------------------------------------------------------------
+    ref_path = Path(args.reference_data)
+    batch_path = Path(args.batch_input)
+    pred_path = Path(args.predictions)
+
+    reference_df = None
+    batch_df = None
+
+    if ref_path.exists():
+        reference_df = _read_csv(ref_path)
+        print(f"Reference data:  {len(reference_df):,} rows  ({ref_path.name})")
+    else:
+        print(f"[WARN] Reference data not found at {ref_path} — input drift skipped")
+
+    if batch_path.exists():
+        batch_df = _read_csv(batch_path)
+        print(f"Batch input:     {len(batch_df):,} rows  ({batch_path.name})")
+    else:
+        print(f"[WARN] Batch input not found at {batch_path} — input drift skipped")
+
+    if not pred_path.exists():
+        print(f"[ERROR] Predictions file not found at {pred_path}")
+        sys.exit(1)
+
+    predictions_df = pd.read_csv(pred_path)
+    print(f"Predictions:     {len(predictions_df):,} rows  ({pred_path.name})")
+
+    metrics: dict = {"timestamp": timestamp}
+
+    # ------------------------------------------------------------------
+    # 1. Input drift
+    # ------------------------------------------------------------------
+    if reference_df is not None and batch_df is not None:
+        print("\n--- Input Drift (KS test / TVD) ---")
+        input_drift = compute_input_drift(reference_df, batch_df)
+        n_drifted = sum(1 for v in input_drift.values() if v.get("drift_detected"))
+        print(f"Features checked: {len(input_drift)} | Drift detected: {n_drifted}")
+        metrics["input_drift"] = input_drift
+    else:
+        metrics["input_drift"] = {}
+
+    # ------------------------------------------------------------------
+    # 2. Prediction drift
+    # ------------------------------------------------------------------
+    print("\n--- Prediction Drift ---")
+    pred_drift = compute_prediction_drift(predictions_df)
+    print(f"Mean prediction:  {pred_drift.get('mean_prediction', 'N/A')}")
+    print(f"Std prediction:   {pred_drift.get('std_prediction', 'N/A')}")
+    print(f"Positive rate:    {pred_drift.get('positive_rate', 'N/A')}")
+    metrics["prediction_drift"] = pred_drift
+
+    # ------------------------------------------------------------------
+    # 3. Synthetic performance metrics
+    # ------------------------------------------------------------------
+    print("\n--- Performance Metrics (synthetic demonstration) ---")
+    perf = compute_synthetic_performance(predictions_df)
+    if perf:
+        print(
+            f"Accuracy: {perf['accuracy']}  "
+            f"F1: {perf['f1']}  "
+            f"ROC-AUC: {perf['roc_auc']}"
+        )
+    metrics["performance_metrics"] = perf
+
+    # ------------------------------------------------------------------
+    # Write output
+    # ------------------------------------------------------------------
+    output_path = Path(args.output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w") as fh:
+        json.dump(metrics, fh, indent=2)
+    print(f"\nMetrics written to: {output_path}")
+    print("=== Monitoring complete ===\n")
+
+
+if __name__ == "__main__":
+    main()
+
 
 import argparse
 import json

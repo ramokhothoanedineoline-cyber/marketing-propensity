@@ -891,3 +891,18 @@ This project was implemented using Azure MLOps best practices and draws inspirat
 
 - Microsoft. *MLOps v2 on Azure*  
   https://learn.microsoft.com/azure/architecture/ai-ml/guide/mlops-azure-machine-learning
+
+### AI Tools Contribution
+
+AI-assisted development tools were occasionally used during this project as productivity aids.
+
+Their use was limited to supporting tasks such as:
+- improving documentation clarity
+- suggesting wording for README sections
+- generating draft architecture diagrams
+- assisting with troubleshooting error messages during development
+
+The system architecture, infrastructure design, model development, CI/CD pipeline configuration, and monitoring implementation were designed and implemented independently.
+
+AI tools used:
+- GitHub Copilot
